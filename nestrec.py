@@ -351,8 +351,12 @@ class Go2rtc:
 class CameraRecorder:
     """One per camera. Records while motion keeps happening, splits long events."""
 
-    def __init__(self, cfg, device_id, go2rtc, upload_q):
+    def __init__(self, cfg, device_id, go2rtc, upload_q, places=None, alert=None):
         self.cfg = cfg
+        self.places = places
+        self.alert = alert or (lambda *a: None)
+        self.held = []            # alerts waiting for the "where is this camera" check
+        self.checking = False
         self.device_id = device_id
         self.name = cfg["cameras"][device_id]
         self.go2rtc = go2rtc
@@ -366,7 +370,21 @@ class CameraRecorder:
 
     # called from the event thread
     def trigger(self, kind, zones=()):
+        pl = self.places
+        if pl and pl.enabled:
+            if pl.is_off(self.name) and time.time() - pl.last_probe.get(self.name, 0) < 120:
+                log.info("[%s] %s ignored - camera is taken down", self.name, kind)
+                return
+            pid, _ = pl.where(self.name)
+            if pid and pl.paused(pid):
+                log.info("[%s] %s ignored - %s is paused", self.name, kind, pl.place_name(pid))
+                return
         with self.lock:
+            if self.checking or (pl and pl.enabled and not self.clip and
+                                 time.time() - pl.last_probe.get(self.name, 0) > 600):
+                self.held.append((kind, tuple(zones)))      # sent once we know where it is
+            else:
+                self.alert(self.name, kind, zones)
             now = time.time()
             self.end_at = max(self.end_at, now + self.cfg["post_motion_seconds"])
             self._pending_zones = set(zones) | (self._pending_zones or set())
@@ -438,8 +456,40 @@ class CameraRecorder:
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.clip = {"path": path, "t0": t0, "start": start_local, "triggers": set(triggers),
-                     "zones": set(self._pending_zones or ())}
+                     "zones": set(self._pending_zones or ()), "discard": False}
         self._pending_zones = None
+        if self.places and self.places.enabled and not self.checking and (
+                self.held or time.time() - self.places.last_probe.get(self.name, 0) > 600):
+            self.checking = True
+            threading.Thread(target=self._check_place, args=(self.clip,), daemon=True).start()
+        elif self.held:
+            self._flush_alerts()
+
+    def _check_place(self, clip):
+        """A few seconds in, grab a frame from the stream and work out where we are."""
+        verdict = "ok"
+        try:
+            time.sleep(5)
+            frame = os.path.join(self.cfg["work_dir"], "places", f"probe_{slug(self.name)}.jpg")
+            if grab_frame(self.cfg, self.go2rtc.rtsp_url(self.device_id), frame):
+                verdict = self.places.check(self.name, frame, "start")
+            else:
+                log.warning("[%s] couldn't grab a frame to check the place", self.name)
+        except Exception:
+            log.exception("[%s] place check failed", self.name)
+        with self.lock:
+            self.checking = False
+            if verdict == "off":
+                clip["discard"] = True
+                self.end_at = 0                       # stop now; nothing is kept
+                self.held = []
+                return
+            self._flush_alerts()
+
+    def _flush_alerts(self):
+        held, self.held = self.held, []
+        for kind, zones in held:
+            self.alert(self.name, kind, zones)
 
     def _stop_ffmpeg(self):
         try:
@@ -459,6 +509,11 @@ class CameraRecorder:
             pass
         self.proc = None
         path = clip["path"]
+        if clip.get("discard"):
+            if os.path.exists(path):
+                os.remove(path)
+            log.info("[%s] clip dropped - camera taken down", self.name)
+            return True
         size = os.path.getsize(path) if os.path.exists(path) else 0
         if size < 50_000:
             log.warning("[%s] clip empty/too small (%d bytes) %s", self.name, size,
@@ -486,6 +541,7 @@ class CameraRecorder:
             "day": clip["start"].strftime("%Y-%m-%d"),
             "trigger": trig,
             "zones": ",".join(sorted(clip["zones"]))[:80],
+            "place": (self.places.where(self.name)[0] if self.places and self.places.enabled else "") or "",
             "name": f"{clip['start']:%H-%M-%S}_{trig}.mp4",
         }
         with open(path[:-4] + ".json", "w") as f:
@@ -500,6 +556,463 @@ class CameraRecorder:
             if self.clip:
                 self._stop_ffmpeg()
                 self._finish()
+
+
+# --------------------------------------------------------------------------- places
+#
+# Cameras rotate between fixed places (Front yard, Backyard, ...). Instead of
+# trusting which camera is where, the recorder looks at a frame from each event
+# and recognises the place from pictures you taught it in the app. It also notices
+# when a camera is taken down (it doesn't see any known place) and pauses that
+# camera's clips and alerts until it's back up.
+#
+# Who owns what (all small JSON files in the recordings folder):
+#   viewer-settings.json  (app writes)      place names, pause, alert hours, sound
+#   recorder-state.json   (recorder writes) where each camera is, reference pictures
+#   job files             (app -> recorder) "add these pictures", "I mounted camera X"
+
+PLACE_W, PLACE_H = 96, 54
+
+
+def _np():
+    try:
+        import numpy
+        return numpy
+    except ImportError:
+        return None
+
+
+def frame_rgb(cfg, path):
+    """Decode an image/video frame to a small RGB array with ffmpeg."""
+    np = _np()
+    r = subprocess.run([cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-i", path,
+                        "-frames:v", "1", "-vf", f"scale={PLACE_W}:{PLACE_H}:flags=area",
+                        "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                       capture_output=True, timeout=30)
+    if r.returncode != 0 or len(r.stdout) != PLACE_W * PLACE_H * 3:
+        return None
+    return np.frombuffer(r.stdout, dtype=np.uint8).reshape(PLACE_H, PLACE_W, 3).astype(np.float32)
+
+
+def fingerprint(rgb):
+    """Lighting-tolerant 'shape of the scene': normalised edge map + night flag."""
+    np = _np()
+    sat = (rgb.max(axis=2) - rgb.min(axis=2)).mean()
+    night = bool(sat < 6.0)                       # infrared night vision is grey
+    g = rgb.mean(axis=2)
+    k = np.array([1, 4, 6, 4, 1], np.float32) / 16   # small blur: ignore noise/rain
+    g = np.apply_along_axis(lambda m: np.convolve(m, k, "same"), 0, g)
+    g = np.apply_along_axis(lambda m: np.convolve(m, k, "same"), 1, g)
+    gx = np.zeros_like(g); gy = np.zeros_like(g)
+    gx[:, 1:-1] = g[:, 2:] - g[:, :-2]
+    gy[1:-1, :] = g[2:, :] - g[:-2, :]
+    mag = np.sqrt(gx * gx + gy * gy)
+    mag = np.sqrt(mag)                            # tame very strong edges (sun, lights)
+    mag[:4, :] = 0; mag[-4:, :] = 0; mag[:, :4] = 0; mag[:, -4:] = 0
+    low = (g - g.mean()) / (g.std() + 1e-6)       # coarse layout (sky/ground split)
+    return {"edges": mag.astype(np.float32), "low": low.astype(np.float32), "night": night,
+            "dark": float(g.mean())}
+
+
+def similarity(a, b, shift=5):
+    """Best normalised correlation of two edge maps allowing a small re-aim (shift)."""
+    np = _np()
+    A, B = a["edges"], b["edges"]
+    best = -1.0
+    m = shift + 4
+    core = A[m:-m, m:-m]
+    ca = core - core.mean(); na = np.sqrt((ca * ca).sum()) + 1e-6
+    for dy in range(-shift, shift + 1, 1):
+        for dx in range(-shift, shift + 1, 1):
+            win = B[m + dy:PLACE_H - m + dy, m + dx:PLACE_W - m + dx]
+            cb = win - win.mean()
+            s = float((ca * cb).sum() / (na * (np.sqrt((cb * cb).sum()) + 1e-6)))
+            if s > best:
+                best = s
+    la, lb = a["low"].ravel(), b["low"].ravel()
+    layout = float((la * lb).mean())
+    # edges carry most of the weight; layout helps tell apart two plain walls
+    return 0.8 * best + 0.2 * max(layout, -0.5)
+
+
+class Places:
+    HI = 0.50          # confident: this is that place
+    LO = 0.30          # below this for every place: doesn't look like any place
+    MAX_REFS = 8
+
+    def __init__(self, cfg, drive, notifier):
+        self.cfg, self.drive, self.notifier = cfg, drive, notifier
+        self.np = _np()
+        self.lock = threading.RLock()
+        self.dir = os.path.join(cfg["work_dir"], "places")
+        os.makedirs(self.dir, exist_ok=True)
+        self.HI = float(cfg.get("place_match_hi", self.HI))
+        self.LO = float(cfg.get("place_match_lo", self.LO))
+        self.settings = {}
+        self.state = {"cameras": {}, "refs": {}, "moves": []}
+        self.state_id = None
+        self.fps = {}            # ref file id -> fingerprint
+        self.dirty = False
+        self.last_probe = {}     # camera -> time of last frame check
+        if not self.np:
+            log.warning("places: python3-numpy not installed - place recognition is off")
+
+    # ---------------------------------------------------------------- settings/state
+    @property
+    def enabled(self):
+        return bool(self.np and self.places() and any(self.state["refs"].get(p["id"]) for p in self.places()))
+
+    def places(self):
+        return [p for p in (self.settings.get("places") or []) if p.get("id")]
+
+    def place(self, pid):
+        return next((p for p in self.places() if p["id"] == pid), None)
+
+    def place_name(self, pid):
+        p = self.place(pid)
+        return (p or {}).get("name") or ""
+
+    def load(self):
+        """Read app settings + our own state from Drive (every minute)."""
+        self.settings = self.drive.load_settings() or {}
+        if self.state_id is None:
+            found = self.drive._q("appProperties has { key='nestrec' and value='state' } and trashed = false",
+                                  "files(id)")
+            if found:
+                self.state_id = found[0]["id"]
+                try:
+                    st = self.drive.read_json(self.state_id)
+                    with self.lock:
+                        self.state.update({k: st.get(k, v) for k, v in self.state.items()})
+                except Exception:
+                    log.exception("places: could not read state")
+            for refs in self.state["refs"].values():
+                for r in refs:
+                    self._fp_for(r["id"])
+        self.save()
+
+    def save(self, force=False):
+        if not (self.dirty or force):
+            return
+        with self.lock:
+            self.state["updated"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            self.state["moves"] = self.state["moves"][-30:]
+            data = json.loads(json.dumps(self.state))
+            self.dirty = False
+        if not self.state_id:
+            meta = {"name": "recorder-state.json", "mimeType": "application/json",
+                    "parents": [self.drive.root()], "appProperties": {"nestrec": "state"}}
+            res = http("POST", f"{DRIVE_API}/files?fields=id", self.drive.auth.token(), meta)
+            self.state_id = res["id"]
+        self.drive.write_json(self.state_id, data)
+
+    def _fp_for(self, file_id):
+        if file_id in self.fps:
+            return self.fps[file_id]
+        path = os.path.join(self.dir, file_id + ".jpg")
+        if not os.path.exists(path):
+            try:
+                self.drive.download(file_id, path)
+            except Exception as e:
+                log.warning("places: can't fetch reference %s: %s", file_id, e)
+                return None
+        rgb = frame_rgb(self.cfg, path)
+        fp = fingerprint(rgb) if rgb is not None else None
+        self.fps[file_id] = fp
+        return fp
+
+    # ---------------------------------------------------------------- matching
+    def classify(self, fp):
+        """-> (place id or None, best score, scores by place)"""
+        scores = {}
+        for p in self.places():
+            best = -1.0
+            refs = self.state["refs"].get(p["id"]) or []
+            same = [r for r in refs if r.get("night") == fp["night"]]
+            for r in (same or refs):
+                rfp = self._fp_for(r["id"])
+                if rfp is None:
+                    continue
+                s = similarity(fp, rfp)
+                if not same:
+                    s -= 0.08                       # day picture vs night picture: less sure
+                best = max(best, s)
+            if refs:
+                scores[p["id"]] = best
+        if not scores:
+            return None, -1.0, scores
+        pid = max(scores, key=scores.get)
+        return pid, scores[pid], scores
+
+    def has_refs_like(self, pid, night):
+        return any(r.get("night") == night for r in self.state["refs"].get(pid) or [])
+
+    def cam(self, camera):
+        return self.state["cameras"].setdefault(camera, {"place": None, "status": "unknown"})
+
+    def check(self, camera, frame_path, stage="start"):
+        """Look at a frame from `camera`. Returns 'ok' (record), or 'off' (taken down)."""
+        if not self.enabled:
+            return "ok"
+        rgb = frame_rgb(self.cfg, frame_path)
+        if rgb is None:
+            return "ok"
+        fp = fingerprint(rgb)
+        with self.lock:
+            self.last_probe[camera] = time.time()
+            c = self.cam(camera)
+            pid, score, scores = self.classify(fp)
+            cur = c.get("place")
+            log.info("[%s] place check (%s, %s): %s", camera, stage, "night" if fp["night"] else "day",
+                     ", ".join(f"{self.place_name(k)}={v:.2f}" for k, v in sorted(scores.items(), key=lambda x: -x[1])))
+            c.update(score=round(score, 3), checked=_now_iso(), night=fp["night"])
+            self.dirty = True
+            manual_recent = c.get("how") == "manual" and _age(c.get("since")) < 48 * 3600
+
+            if score >= self.HI and pid:
+                c["confirmed"] = _now_iso()
+                if pid != cur or c.get("status") != "mounted":
+                    self._set(camera, pid, "auto", score)
+                return "ok"
+            if cur and manual_recent and c.get("status") == "mounted":
+                # you told us where it is: learn this view (new angle, first night...)
+                self._learn(cur, frame_path, fp, camera)
+                return "ok"
+            if score >= self.LO:
+                return "ok"                         # unsure - keep what we had
+            # doesn't look like any place we know
+            if stage == "clip":
+                return "ok"                         # only the live check can pause a camera
+            if cur and fp["night"] and not self.has_refs_like(cur, True):
+                # it was seen here in daylight within 12 h, so this dark view is the same place
+                if c.get("status") == "mounted" and _age(c.get("confirmed")) < 12 * 3600:
+                    self._learn(cur, frame_path, fp, camera)   # first night at this place
+                return "ok"
+            if c.get("status") != "off":
+                self._set(camera, None, "auto", score, status="off")
+            return "off"
+
+    def _learn(self, pid, frame_path, fp, camera):
+        refs = self.state["refs"].setdefault(pid, [])
+        same = [r for r in refs if r.get("night") == fp["night"]]
+        for r in same:
+            rfp = self._fp_for(r["id"])
+            if rfp is not None and similarity(fp, rfp) >= self.HI + 0.15:
+                return                              # already have a picture like this
+        if len([r for r in refs if r.get("auto")]) >= self.MAX_REFS:
+            autos = [r for r in refs if r.get("auto")]
+            refs.remove(autos[0])
+        fid = self._store_ref(frame_path, pid, fp["night"])
+        if fid:
+            refs.append({"id": fid, "night": fp["night"], "auto": True, "added": _now_iso(),
+                         "camera": camera})
+            self.dirty = True
+            log.info("places: learned a new %s picture of %s", "night" if fp["night"] else "day",
+                     self.place_name(pid))
+
+    def _store_ref(self, image_path, pid, night):
+        folder = self.drive.folder("Places", self.drive.root(), {"nestrec": "places"})
+        jpg = os.path.join(self.dir, "new.jpg")
+        subprocess.run([self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y", "-i",
+                        image_path, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", jpg],
+                       capture_output=True)
+        if not os.path.exists(jpg):
+            return None
+        fid = self.drive.upload(jpg, f"{self.place_name(pid) or pid} {'night' if night else 'day'}.jpg",
+                                folder, "image/jpeg",
+                                {"nestrec": "placeref", "place": pid, "night": "1" if night else "0"})
+        os.replace(jpg, os.path.join(self.dir, fid + ".jpg"))
+        self.fps[fid] = fingerprint(frame_rgb(self.cfg, os.path.join(self.dir, fid + ".jpg")))
+        return fid
+
+    def _set(self, camera, pid, how, score, status="mounted"):
+        c = self.cam(camera)
+        before = c.get("place") if c.get("status") == "mounted" else None
+        was = c.get("status", "unknown")
+        c.update(place=pid, status=status, how=how, since=_now_iso(), score=round(score, 3))
+        if status == "mounted" and pid:
+            # whichever camera was here before has been swapped out
+            for other, oc in self.state["cameras"].items():
+                if other != camera and oc.get("place") == pid and oc.get("status") == "mounted":
+                    oc.update(status="off", since=_now_iso(), how="replaced")
+        self.state["moves"].append({"camera": camera, "from": before, "to": pid, "status": status,
+                                    "how": how, "at": _now_iso()})
+        self.dirty = True
+        if how == "manual":
+            return
+        name = self.notifier.names.get(camera, camera)
+        if status == "off":
+            log.info("[%s] doesn't see any known place - taken down? clips paused", camera)
+            self.notifier.info(f"{name} doesn't see any of your places, so it looks taken down "
+                               f"(charging?). Its recording and alerts are paused until it's back up.",
+                               "Camera taken down?", "battery")
+        elif before != pid:
+            where = self.place_name(pid)
+            log.info("[%s] is now at %s", camera, where)
+            if was == "off":
+                self.notifier.info(f"{name} is back up at {where}. Recording and alerts are on again. "
+                                   f"Wrong place? Fix it in the app.", f"Camera at {where}", "round_pushpin")
+            elif before:
+                self.notifier.info(f"{name} moved to {where}. Wrong? Fix it in the app.",
+                                   f"Camera at {where}", "round_pushpin")
+
+    # ---------------------------------------------------------------- per-place rules
+    def where(self, camera):
+        """(place id, place name) for a camera, or (None, '')"""
+        c = self.state["cameras"].get(camera) or {}
+        if c.get("status") == "mounted" and c.get("place"):
+            return c["place"], self.place_name(c["place"])
+        return None, ""
+
+    def is_off(self, camera):
+        return self.enabled and (self.state["cameras"].get(camera) or {}).get("status") == "off"
+
+    def paused(self, pid):
+        p = self.place(pid) or {}
+        until = p.get("pauseUntil")
+        if p.get("paused"):
+            return True
+        if until:
+            try:
+                return dt.datetime.fromisoformat(until.replace("Z", "+00:00")) > dt.datetime.now(dt.timezone.utc)
+            except ValueError:
+                return False
+        return False
+
+    def alert_allowed(self, pid):
+        p = self.place(pid) or {}
+        a = p.get("alerts") or {}
+        mode = a.get("mode", "always")
+        if mode == "off":
+            return False
+        if mode == "schedule":
+            now = local_now(self.cfg)
+            m = now.hour * 60 + now.minute
+            f, t = _hm(a.get("from", "22:00")), _hm(a.get("to", "07:00"))
+            return (f <= m < t) if f <= t else (m >= f or m < t)
+        return True
+
+    def sound(self, pid):
+        return (self.place(pid) or {}).get("sound", True) is not False
+
+    # ---------------------------------------------------------------- app requests
+    def add_refs(self, pid, thumb_ids):
+        added = 0
+        for tid in thumb_ids:
+            path = os.path.join(self.dir, "src.jpg")
+            try:
+                self.drive.download(tid, path)
+            except Exception as e:
+                log.warning("places: can't fetch picture %s: %s", tid, e)
+                continue
+            rgb = frame_rgb(self.cfg, path)
+            if rgb is None:
+                continue
+            fp = fingerprint(rgb)
+            fid = self._store_ref(path, pid, fp["night"])
+            if fid:
+                with self.lock:
+                    self.state["refs"].setdefault(pid, []).append(
+                        {"id": fid, "night": fp["night"], "auto": False, "added": _now_iso()})
+                    self.dirty = True
+                added += 1
+        log.info("places: taught %d picture(s) of %s", added, self.place_name(pid))
+        self.save()
+        return added
+
+    def drop_ref(self, pid, ref_id):
+        with self.lock:
+            refs = self.state["refs"].get(pid) or []
+            self.state["refs"][pid] = [r for r in refs if r["id"] != ref_id]
+            self.dirty = True
+        try:
+            self.drive.delete(ref_id)
+        except Exception:
+            pass
+        self.save()
+
+    def mount(self, camera, pid):
+        with self.lock:
+            if pid:
+                self._set(camera, pid, "manual", 1.0)
+            else:
+                self._set(camera, None, "manual", 0.0, status="off")
+        self.save()
+
+    def backfill(self, limit=600):
+        """Label past clips with their place, using their thumbnails."""
+        if not self.enabled:
+            return 0
+        done = 0
+        q = ("appProperties has { key='nestrec' and value='clip' } and "
+             "not appProperties has { key='placed' and value='1' } and trashed = false")
+        for f in self.drive._q(q, "files(id,appProperties)")[:limit]:
+            p = f.get("appProperties") or {}
+            props = {"placed": "1"}
+            if p.get("thumb"):
+                path = os.path.join(self.dir, "bf.jpg")
+                try:
+                    self.drive.download(p["thumb"], path)
+                    rgb = frame_rgb(self.cfg, path)
+                    if rgb is not None:
+                        fp = fingerprint(rgb)
+                        pid, score, _ = self.classify(fp)
+                        if pid and score >= self.HI:
+                            props["place"] = pid
+                        elif score < self.LO and not fp["night"]:
+                            props["place"] = "none"      # camera was down / indoors
+                except Exception as e:
+                    log.debug("backfill %s: %s", f["id"], e)
+                    continue
+            try:
+                self.drive.set_props(f["id"], props)
+                done += 1
+            except Exception:
+                pass
+        if done:
+            log.info("places: labelled %d past clip(s)", done)
+        return done
+
+    def unlabel_all(self):
+        """After teaching changes, past clips get re-checked."""
+        q = ("appProperties has { key='placed' and value='1' } and "
+             "appProperties has { key='nestrec' and value='clip' } and trashed = false")
+        for f in self.drive._q(q, "files(id)"):
+            try:
+                self.drive.set_props(f["id"], {"placed": "0", "place": None})
+            except Exception:
+                pass
+
+
+def _now_iso():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _age(iso):
+    try:
+        return time.time() - dt.datetime.fromisoformat((iso or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 1e12
+
+
+def _hm(s):
+    try:
+        h, m = (s or "0:0").split(":")
+        return int(h) * 60 + int(m)
+    except ValueError:
+        return 0
+
+
+def grab_frame(cfg, rtsp_url, out_path):
+    """One picture from the live stream that's already open for recording."""
+    try:
+        r = subprocess.run([cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y",
+                            "-rtsp_transport", "tcp", "-timeout", "10000000", "-i", rtsp_url,
+                            "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4", out_path],
+                           capture_output=True, timeout=25)
+        return r.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 # --------------------------------------------------------------------------- Google Drive
@@ -612,9 +1125,10 @@ class Drive:
 
 
 class Uploader(threading.Thread):
-    def __init__(self, cfg, drive, q, stop):
+    def __init__(self, cfg, drive, q, stop, places=None):
         super().__init__(daemon=True, name="uploader")
         self.cfg, self.drive, self.q, self.stop = cfg, drive, q, stop
+        self.places = places
 
     def run(self):
         # pick up anything left over from a previous run
@@ -655,6 +1169,18 @@ class Uploader(threading.Thread):
                      thumb=thumb_id)
         if job.get("zones"):
             props["zones"] = job["zones"]
+        pl = self.places
+        if pl and pl.enabled:
+            if job.get("thumb") and os.path.exists(job["thumb"]) and not job.get("checked"):
+                try:
+                    pl.check(job["camera"], job["thumb"], "clip")
+                except Exception:
+                    log.exception("place check on clip failed")
+                job["checked"] = True
+            pid = job.get("place") or pl.where(job["camera"])[0]
+            props["placed"] = "1"
+            if pid:
+                props["place"] = pid
         self.drive.upload(job["video"], job["name"], day, "video/mp4", props)
         for p in (job["video"], job.get("thumb"), job_path):
             if p and os.path.exists(p):
@@ -674,20 +1200,39 @@ class Notifier:
         self.names = {}          # friendly names set in the viewer
         self.last = {}
 
-    def event(self, camera, kind, zones=()):
+    def event(self, camera, kind, zones=(), place="", sound=True):
         if not self.topic or kind not in self.alert_on:
             return
         now = time.time()
-        if now - self.last.get(camera, 0) < self.cooldown:
+        key = place or camera
+        if now - self.last.get(key, 0) < self.cooldown:
             return
-        self.last[camera] = now
+        self.last[key] = now
         where = f" ({', '.join(zones)})" if zones else ""
         label = {"person": "Person", "motion": "Motion", "chime": "Doorbell"}.get(kind, kind)
-        msg = f"{label} at {self.names.get(camera, camera)}{where} - {time.strftime('%-I:%M %p')}"
-        threading.Thread(target=self._send, args=(camera, msg), daemon=True).start()
+        msg = f"{label} at {place or self.names.get(camera, camera)}{where} - {time.strftime('%-I:%M %p')}"
+        threading.Thread(target=self._send, args=(camera, msg, sound), daemon=True).start()
 
-    def _send(self, camera, msg):
-        headers = {"Title": "Camera alert", "Tags": "rotating_light", "Priority": "high"}
+    def info(self, msg, title="Cameras", tag="information_source"):
+        if not self.topic:
+            return
+        headers = {"Title": title, "Tags": tag, "Priority": "default"}
+        if self.viewer:
+            headers["Click"] = self.viewer + "#cameras"
+        threading.Thread(target=self._post, args=(msg, headers), daemon=True).start()
+
+    def _post(self, msg, headers):
+        try:
+            req = urllib.request.Request(f"{self.server}/{self.topic}", data=msg.encode(),
+                                         headers=headers, method="POST")
+            urllib.request.urlopen(req, timeout=15).read()
+            log.info("message sent: %s", msg)
+        except Exception as e:
+            log.warning("message failed: %s", e)
+
+    def _send(self, camera, msg, sound=True):
+        headers = {"Title": "Camera alert", "Tags": "rotating_light",
+                   "Priority": "high" if sound else "low"}
         if self.viewer:
             headers["Click"] = self.viewer + "?live=" + urllib.parse.quote(camera)
             headers["Actions"] = ("view, Watch live, " + headers["Click"] + "; "
@@ -760,9 +1305,25 @@ def run(cfg):
     go2rtc.start()
 
     upload_q = queue.Queue()
-    recorders = {dev: CameraRecorder(cfg, dev, go2rtc, upload_q) for dev in cfg["cameras"]}
-
     notifier = Notifier(cfg)
+    places = Places(cfg, drive, notifier)
+    global PLACES
+    PLACES = places
+    _safe(refresh_all, drive, notifier, places)
+
+    def alert(camera, kind, zones):
+        if places.enabled:
+            pid, pname = places.where(camera)
+            if places.is_off(camera):
+                return
+            if pid and (places.paused(pid) or not places.alert_allowed(pid)):
+                log.info("[%s] %s alert skipped (%s alert settings)", camera, kind, pname)
+                return
+            notifier.event(camera, kind, zones, pname, places.sound(pid) if pid else True)
+        else:
+            notifier.event(camera, kind, zones)
+
+    recorders = {dev: CameraRecorder(cfg, dev, go2rtc, upload_q, places, alert) for dev in cfg["cameras"]}
     zone_cfg = cfg.get("zones") or {}
 
     def on_event(device_id, kind, zones):
@@ -776,11 +1337,12 @@ def run(cfg):
                 log.info("[%s] %s outside chosen zones %s - ignored", rec.name, kind, wanted)
                 return
         if kind in cfg["record_on"]:
-            rec.trigger(kind, zones)
-        notifier.event(rec.name, kind, zones)
+            rec.trigger(kind, zones)            # also sends the alert (after the place check)
+        else:
+            alert(rec.name, kind, zones)
 
     EventListener(cfg, nest_auth, on_event, stop).start()
-    Uploader(cfg, drive, upload_q, stop).start()
+    Uploader(cfg, drive, upload_q, stop, places).start()
     threading.Thread(target=jobs_loop, args=(cfg, drive, stop), daemon=True, name="jobs").start()
 
     def handle_sig(*_):
@@ -802,9 +1364,9 @@ def run(cfg):
         if time.time() - last_cleanup > 3600:
             last_cleanup = time.time()
             threading.Thread(target=lambda: _safe(cleanup, cfg, drive), daemon=True).start()
-        if time.time() - last_names > 300:       # pick up renamed cameras within 5 minutes
+        if time.time() - last_names > 60:        # app changes (names, places) within a minute
             last_names = time.time()
-            threading.Thread(target=lambda: _safe(refresh_names, drive, notifier), daemon=True).start()
+            threading.Thread(target=lambda: _safe(refresh_all, drive, notifier, places), daemon=True).start()
         stop.wait(1)
 
     log.info("stopping...")
@@ -875,8 +1437,19 @@ def process_jobs(cfg, drive):
         try:
             job = drive.read_json(j["id"])
             drive.set_props(j["id"], {"nestrec": "job", "status": "working"})
-            if job.get("kind") == "export":
+            kind = job.get("kind")
+            if kind == "export":
                 make_evidence_copy(cfg, drive, job)
+            elif kind in ("addrefs", "dropref", "mount") and PLACES:
+                PLACES.load()
+                if kind == "addrefs":
+                    PLACES.add_refs(job["place"], job.get("thumbs") or [])
+                elif kind == "dropref":
+                    PLACES.drop_ref(job["place"], job["ref"])
+                else:
+                    PLACES.mount(job["camera"], job.get("place"))
+                if kind != "mount":
+                    PLACES.unlabel_all()          # re-check past clips with the new pictures
             drive.delete(j["id"])
         except Exception as e:
             log.exception("job %s failed", j["name"])
@@ -922,16 +1495,29 @@ def enforce_expiry(drive):
 
 def jobs_loop(cfg, drive, stop):
     last_expiry = 0
+    last_backfill = 0
     while not stop.is_set():
         _safe(process_jobs, cfg, drive)
+        if PLACES and PLACES.enabled and time.time() - last_backfill > 300:
+            last_backfill = time.time()
+            _safe(PLACES.backfill)
+            _safe(PLACES.save)
         if time.time() - last_expiry > 600:
             last_expiry = time.time()
             _safe(enforce_expiry, drive)
         stop.wait(30)
 
 
+PLACES = None
+
+
 def refresh_names(drive, notifier):
     notifier.names = (drive.load_settings() or {}).get("names", {})
+
+
+def refresh_all(drive, notifier, places):
+    places.load()
+    notifier.names = places.settings.get("names", {})
 
 
 def _safe(fn, *a):
@@ -965,6 +1551,30 @@ def main():
             sys.exit("Set ntfy_topic in config.json first.")
         n._send(next(iter(cfg["cameras"].values()), "Camera"),
                 "Test alert from your camera recorder")
+    elif cmd == "places-test":
+        # how well do the taught pictures recognise recent clips?
+        _, drive = build(cfg)
+        pl = Places(cfg, drive, Notifier({}))
+        pl.load()
+        if not pl.enabled:
+            sys.exit("No places taught yet (or python3-numpy missing).")
+        n = int(sys.argv[2]) if len(sys.argv) > 2 else 15
+        for cam in cfg["cameras"].values():
+            print(f"\n== {cam}")
+            q = (f"appProperties has {{ key='nestrec' and value='thumb' }} and "
+                 f"appProperties has {{ key='camera' and value='{cam}' }} and trashed = false")
+            files = sorted(drive._q(q, "files(id,name,appProperties)"),
+                           key=lambda f: (f.get("appProperties") or {}).get("start", ""))[-n:]
+            for f in files:
+                path = os.path.join(pl.dir, "t.jpg")
+                drive.download(f["id"], path)
+                fp = fingerprint(frame_rgb(cfg, path))
+                pid, score, scores = pl.classify(fp)
+                verdict = (pl.place_name(pid) if score >= pl.HI else
+                           "unsure" if score >= pl.LO else "NO PLACE")
+                print(f"  {(f.get('appProperties') or {}).get('start','')[5:16]} "
+                      f"{'night' if fp['night'] else 'day  '} -> {verdict:<18} "
+                      + "  ".join(f"{pl.place_name(k)[:12]}={v:.2f}" for k, v in scores.items()))
     elif cmd == "cleanup":
         _, drive = build(cfg)
         cleanup(cfg, drive)

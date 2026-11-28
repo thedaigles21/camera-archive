@@ -238,6 +238,20 @@ button.set:hover{background:var(--s2)}
 .sbar{height:8px;border-radius:4px;background:var(--s2);display:flex;overflow:hidden;margin:6px 0}
 .sbar div{height:100%}
 code{font:13px var(--mono);background:var(--s2);padding:2px 6px;border-radius:6px;overflow-wrap:anywhere}
+.banner{display:flex;align-items:center;gap:10px;margin:6px 0 12px;background:var(--pc);color:var(--on-pc);border:0;flex-wrap:wrap}
+.banner .pill{height:32px}
+.downrow{display:flex;align-items:center;gap:10px;margin-top:10px;padding:10px 14px;border-radius:var(--r-m);background:var(--s2);font-size:14px;color:var(--on2)}
+.pics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:0 22px 12px}
+.pic{position:relative;aspect-ratio:16/9;border-radius:10px;background:#1e2126 center/cover no-repeat;overflow:hidden;border:3px solid transparent}
+.pic.sel{border-color:var(--primary)}
+.pic .b{position:absolute;left:4px;bottom:4px;font-size:10px;background:#000b;color:#fff;padding:1px 6px;border-radius:6px}
+.pic .x{position:absolute;right:2px;top:2px;width:26px;height:26px;border-radius:50%;background:#000a;color:#fff;display:grid;place-items:center}
+.pic .ck{position:absolute;right:4px;top:4px;width:22px;height:22px;border-radius:50%;background:var(--primary);color:var(--on-primary);display:none;place-items:center}
+.pic.sel .ck{display:grid}
+.radio{display:flex;align-items:center;gap:14px;width:100%;padding:12px 22px;text-align:left}
+.radio .o{width:20px;height:20px;border-radius:50%;border:2px solid var(--on2);flex:none}
+.radio.on .o{border:6px solid var(--primary)}
+.radio .s2{font-size:12px;color:var(--on2)}
 .demo-tag{font-size:11px;padding:2px 8px;border-radius:8px;background:var(--motion-bg);color:var(--motion);font-weight:600}
 </style>
 </head>
@@ -354,6 +368,11 @@ const P = {
   key:"M12.6 10A6 6 0 1 0 12.6 14H17v4h4v-4h2v-4H12.6zM7 14a2 2 0 1 1 0-4 2 2 0 0 1 0 4z",
   filter:"M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z",
   check:"M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z",
+  pin:"M12 2a7 7 0 0 0-7 7c0 5.3 7 13 7 13s7-7.7 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z",
+  battery:"M15.7 4H14V2h-4v2H8.3C7.6 4 7 4.6 7 5.3v15.3c0 .8.6 1.4 1.3 1.4h7.3c.8 0 1.3-.6 1.3-1.3V5.3C17 4.6 16.4 4 15.7 4zM13 18h-2v-2h2v2zm0-4h-2V9h2v5z",
+  pause:"M6 19h4V5H6v14zm8-14v14h4V5h-4z",
+  moon:"M9.4 2.4A10 10 0 1 0 21.6 14.6 8 8 0 0 1 9.4 2.4z",
+  plus:"M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   storage:"M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z",
 };
 const ic = (n, s = 24) => `<svg class="i" viewBox="0 0 24 24" width="${s}" height="${s}" aria-hidden="true"><path d="${P[n]}"/></svg>`;
@@ -363,7 +382,7 @@ const fwd10 = `<svg class="i" viewBox="0 0 24 24"><path d="M12 5V1l5 5-5 5V7c-3.
 /* ===================================================================== STATE + HELPERS */
 const S = {
   token:null, tokenExp:0, tokenClient:null, email:"",
-  clips:[], cams:[], names:{}, guests:[], settingsId:null,
+  clips:[], cams:[], names:{}, guests:[], settingsId:null, places:[], state:{cameras:{}, refs:{}, moves:[]},
   cur:null, view:"cameras", camName:null, prevView:"cameras",
   f:{places:null, type:"all", day:"all", time:null},
   thumbs:new Map(), blobs:new Map(), grid:false, followers:[], mine:true,
@@ -391,6 +410,17 @@ const ago = d => { const m = Math.round((Date.now() - d) / 6e4);
   if (m < 1) return "just now"; if (m < 60) return m + " min ago"; const h = Math.round(m/60);
   if (h < 24) return h + " h ago"; const dd = Math.round(h/24); return dd + (dd === 1 ? " day ago" : " days ago"); };
 const disp = n => (S.names && S.names[n]) || n;
+const plName = pid => (S.places.find(p => p.id === pid) || {}).name || "";
+const hasPlaces = () => S.places.length > 0;
+const label = c => (c.place && c.place !== "none" && plName(c.place)) || disp(c.cam);   // what to call a clip
+const camInfo = cam => (S.state.cameras || {})[cam] || {};
+const camAt = pid => { const e = Object.entries(S.state.cameras || {}).find(([, v]) => v.status === "mounted" && v.place === pid); return e ? e[0] : null; };
+const defaultPlaceName = c => c.replace(/^\d+\s*/, "").replace(/\s*camera$/i, "").replace(/\b\w/g, x => x.toUpperCase()).replace(/\b(Of|The|And)\b/g, x => x.toLowerCase()) || c;
+function placePaused(p){ return !!p && (p.paused || (p.pauseUntil && new Date(p.pauseUntil) > new Date())); }
+function camWhere(cam){ const i = camInfo(cam);
+  if (i.status === "off") return "Taken down";
+  if (i.status === "mounted" && i.place) return "At " + plName(i.place);
+  return hasPlaces() ? "Not recognised yet" : ""; }
 const camColor = n => (S.cams.find(c => c.name === n) || {}).color || "#888";
 function toast(msg, ms = 2600){ document.querySelectorAll(".toast").forEach(t => t.remove());
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.append(t); setTimeout(() => t.remove(), ms); }
@@ -471,20 +501,31 @@ async function loadClips(){
   return out.map(f => { const p = f.appProperties || {}; const start = new Date(p.start), end = new Date(p.end || p.start);
     return {id:f.id, cam:p.camera || "Camera", start, end, day:p.day || dayKey(start), trigger:p.trigger || "motion",
       thumb:p.thumb || "", size:+f.size || 0, keep:p.keep === "1", zones:p.zones || "", tags:(p.tags || "").split(",").filter(Boolean),
-      parents:f.parents || [], mine:f.ownedByMe !== false, shared:p.shared === "1", shareUntil:p.shareUntil || ""}; });
+      parents:f.parents || [], mine:f.ownedByMe !== false, shared:p.shared === "1", shareUntil:p.shareUntil || "", place:p.place || ""}; });
 }
 async function loadSettings(){
-  if (DEMO){ const s = store.get("demoSettings", {}); S.names = s.names || {}; S.guests = s.guests || []; return; }
+  if (DEMO){ const s = store.get("demoSettings", null) || {places: demoPlaces()}; S.names = s.names || {}; S.guests = s.guests || []; S.places = s.places || []; return; }
   try{
     const f = await q1("appProperties has { key='nestrec' and value='settings' } and trashed = false");
     if (!f) return; S.settingsId = f.id;
     const j = await (await api("files/" + f.id + "?alt=media")).json();
-    S.names = j.names || {}; S.guests = j.guests || [];
+    S.names = j.names || {}; S.guests = j.guests || []; S.places = j.places || [];
+  }catch{}
+}
+async function loadState(){
+  if (DEMO){ S.state = store.get("demoState", null) || demoState(); return; }
+  try{
+    const f = await q1("appProperties has { key='nestrec' and value='state' } and trashed = false");
+    if (f) S.state = Object.assign({cameras:{}, refs:{}, moves:[]}, await (await api("files/" + f.id + "?alt=media")).json());
   }catch{}
 }
 async function saveSettings(){
-  const body = JSON.stringify({names:S.names, guests:S.guests}, null, 2);
-  if (DEMO){ store.set("demoSettings", {names:S.names, guests:S.guests}); return; }
+  // re-read first so we never overwrite what the recorder changed (expired guests)
+  if (!DEMO && S.settingsId){ try{ const cur = await (await api("files/" + S.settingsId + "?alt=media")).json();
+    S.guests = S.guests.filter(g => g.fresh || (cur.guests || []).some(x => x.email === g.email)); }catch{} }
+  const guests = S.guests.map(({fresh, ...g}) => g);
+  const body = JSON.stringify({names:S.names, guests, places:S.places}, null, 2);
+  if (DEMO){ store.set("demoSettings", {names:S.names, guests:S.guests, places:S.places}); return; }
   if (!S.settingsId){
     const r = await api("files?fields=id", {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({name:"viewer-settings.json", mimeType:"application/json", parents:[await getRoot()], appProperties:{nestrec:"settings"}})});
@@ -499,7 +540,38 @@ async function patchFile(id, props, add, remove){
   return (await api("files/" + id + "?" + qs, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({appProperties: props})})).json();
 }
 
+/* ===================================================================== REQUESTS TO THE RECORDER
+   The app leaves a small JSON "job" file in Drive; the recorder picks it up within ~30 s. */
+async function job(kind, body){
+  if (DEMO) return demoJob(kind, body);
+  const meta = {name:`${kind}-request-${Date.now()}.json`, parents:[await getRoot()], mimeType:"application/json",
+    appProperties:{nestrec:"job", status:"pending", kind}};
+  const id = (await (await api("files?fields=id", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(meta)})).json()).id;
+  await api("https://www.googleapis.com/upload/drive/v3/files/" + id + "?uploadType=media",
+    {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({kind, ...body})});
+}
+
 /* ===================================================================== DEMO DATA */
+const DEMO_CAMS = ["0 Front Yard camera","3 Side Yard camera","4 Backyard camera","5 Back Side Of House"];
+function demoPlaces(){ return DEMO_CAMS.map((c, i) => ({id:"p" + (i+1), name: defaultPlaceName(c), alerts:{mode:"always"}, sound:true})); }
+function demoState(){
+  const ago = h => new Date(Date.now() - h * 36e5).toISOString();
+  return {cameras:{"0 Front Yard camera":{status:"off", place:null, since:ago(30), how:"auto"},
+      "3 Side Yard camera":{status:"mounted", place:"p2", since:ago(200), how:"auto"},
+      "4 Backyard camera":{status:"mounted", place:"p3", since:ago(200), how:"auto"},
+      "5 Back Side Of House":{status:"mounted", place:"p1", since:ago(3), how:"auto"}},
+    refs:{p1:[{id:"dref1", night:false}], p2:[{id:"dref2", night:false},{id:"dref3", night:true, auto:true}], p3:[{id:"dref4", night:false}], p4:[]},
+    moves:[{camera:"5 Back Side Of House", from:"p4", to:"p1", status:"mounted", how:"auto", at:ago(3)}]};
+}
+function demoJob(kind, body){
+  const st = S.state;
+  if (kind === "mount"){ const c = st.cameras[body.camera] = st.cameras[body.camera] || {};
+    Object.values(st.cameras).forEach(o => { if (body.place && o.place === body.place && o.status === "mounted") o.status = "off"; });
+    Object.assign(c, {status: body.place ? "mounted" : "off", place: body.place || null, how:"manual", since:new Date().toISOString()}); }
+  if (kind === "addrefs") (st.refs[body.place] = st.refs[body.place] || []).push(...body.thumbs.map(t => ({id:"dref-" + t, night:false})));
+  if (kind === "dropref") st.refs[body.place] = (st.refs[body.place] || []).filter(r => r.id !== body.ref);
+  store.set("demoState", st);
+}
 function demoClips(){
   const names = ["0 Front Yard camera","3 Side Yard camera","4 Backyard camera","5 Back Side Of House"], out = []; let n = 0, seed = 7;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -512,7 +584,8 @@ function demoClips(){
       const len = 180 + Math.floor(rnd() * 220), cam = names[Math.floor(rnd() * 4)];
       out.push({id:"demo" + (n++), cam, start, end:new Date(start.getTime() + len*1000), day:dayKey(start),
         trigger: rnd() < .35 ? "person" : "motion", thumb:"", size:Math.round(len * 150e3), keep: rnd() < .03,
-        zones:"", tags: rnd() < .15 ? ["car"] : rnd() < .1 ? ["animal"] : [], parents:[], mine:true, shared:false});
+        zones:"", tags: rnd() < .15 ? ["car"] : rnd() < .1 ? ["animal"] : [], parents:[], mine:true, shared:false,
+        place: cam === names[0] && d < 2 ? "none" : "p" + (names.indexOf(cam) + 1)});
     }
   }
   return out;
@@ -544,25 +617,27 @@ function observeThumbs(root){ root.querySelectorAll("[data-id].th, [data-id].til
 
 /* ===================================================================== NAVIGATION */
 const TABS = [["cameras","Cameras","cam"],["history","History","hist"],["settings","Settings","set"]];
+const tabName = v => v === "cameras" && hasPlaces() ? "Places" : TABS.find(t => t[0] === v)[1];
 function renderTabs(){
-  const html = TABS.map(([v, l, i]) => `<button class="tab${tabOf(S.view) === v ? " on" : ""}" data-v="${v}"><span class="ic">${ic(i)}</span>${l}</button>`).join("");
+  const html = TABS.map(([v, l, i]) => `<button class="tab${tabOf(S.view) === v ? " on" : ""}" data-v="${v}"><span class="ic">${ic(i)}</span>${tabName(v)}</button>`).join("");
   $("tabs").innerHTML = html;
   $("app").querySelector(".rail").innerHTML = `<img class="logo" src="icon-192.png" alt="">` + html;
   document.querySelectorAll(".tab").forEach(b => b.onclick = () => go(b.dataset.v));
 }
-const tabOf = v => v === "camera" ? "cameras" : v === "summary" ? "history" : v;
+const tabOf = v => v === "camera" || v === "place" ? "cameras" : v === "summary" ? "history" : v;
 function go(view, opts = {}){
-  if (view !== S.view || opts.cam){ stopPlayback(); }
+  if (view !== S.view || opts.cam || opts.place){ stopPlayback(); }
   S.prevView = S.view; S.view = view;
   if (opts.cam) S.camName = opts.cam;
-  document.querySelectorAll("main .view").forEach(v => v.classList.toggle("hidden", v.id !== "v-" + view));
-  const titles = {cameras:"Cameras", camera:disp(S.camName || ""), history:"History", summary:"Summary", settings:"Settings"};
+  if (opts.place) S.placeId = opts.place;
+  document.querySelectorAll("main .view").forEach(v => v.classList.toggle("hidden", v.id !== "v-" + (view === "place" ? "camera" : view)));
+  const titles = {cameras:tabName("cameras"), camera:disp(S.camName || ""), place:plName(S.placeId), history:"History", summary:"Summary", settings:"Settings"};
   $("title").textContent = titles[view];
-  $("backBtn").classList.toggle("hidden", !(view === "camera" || view === "summary"));
+  $("backBtn").classList.toggle("hidden", !(view === "camera" || view === "place" || view === "summary"));
   renderTabs();
-  ({cameras:renderCameras, camera:renderCamera, history:renderHistory, summary:renderSummary, settings:renderSettings})[view]();
+  ({cameras:renderCameras, camera:renderCamera, place:renderPlace, history:renderHistory, summary:renderSummary, settings:renderSettings})[view]();
   if (!opts.keepScroll) $("main").scrollTop = 0;
-  const h = view === "camera" ? "#camera-" + encodeURIComponent(S.camName) : "#" + view;
+  const h = view === "camera" ? "#camera-" + encodeURIComponent(S.camName) : view === "place" ? "#place-" + S.placeId : "#" + view;
   if (location.hash !== h) history.replaceState(null, "", location.pathname + location.search.replace(/[?&]live=[^&]*/, "") + h);
 }
 $("backBtn").innerHTML = ic("back");
@@ -570,8 +645,45 @@ $("backBtn").onclick = () => go(S.view === "summary" ? "history" : "cameras");
 
 /* ===================================================================== CAMERAS PAGE */
 function latestOf(name){ for (let i = S.clips.length - 1; i >= 0; i--) if (S.clips[i].cam === name) return S.clips[i]; return null; }
+function latestAt(pid){ for (let i = S.clips.length - 1; i >= 0; i--) if (S.clips[i].place === pid) return S.clips[i]; return null; }
+function renderPlaces(v){
+  const seen = store.get("seenMoves", "");
+  const news = (S.state.moves || []).filter(m => m.how !== "manual" && m.at > seen);
+  const m = news[news.length - 1];
+  const banner = m ? `<div class="card banner">${ic(m.status === "off" ? "close" : "pin")}<div style="flex:1"><b>${esc(disp(m.camera))}</b>
+      ${m.status === "off" ? "looks taken down. Its clips and alerts are paused." : "is now at <b>" + esc(plName(m.to)) + "</b>."}
+      <div style="font-size:12px;color:var(--on2)">${esc(ago(new Date(m.at)))}${news.length > 1 ? " · " + (news.length - 1) + " earlier change" + (news.length > 2 ? "s" : "") : ""}</div></div>
+      <button class="pill" id="mvFix">Change</button><button class="pill primary" id="mvOk">OK</button></div>` : "";
+  const tiles = S.places.map(p => {
+    const cam = camAt(p.id), l = latestAt(p.id), fresh = l && Date.now() - l.end < 15 * 6e4, paused = placePaused(p);
+    return `<button class="tile" data-place="${p.id}" ${l ? `data-id="${l.id}"` : ""}>
+      ${paused ? `<span class="tdot" style="background:#000c">Paused</span>` : fresh ? `<span class="tdot"><i></i>${l.trigger === "person" ? "Person" : "Motion"}</span>` : ""}
+      ${l ? "" : `<span class="tempty">No recordings yet</span>`}
+      <span class="tname">${esc(p.name)}</span>
+      <span class="tmeta">${cam ? esc(disp(cam)) : "No camera here"}${l ? " · " + esc(ago(l.end)) : ""}</span></button>`; }).join("");
+  const down = Object.entries(S.state.cameras || {}).filter(([, i]) => i.status === "off").map(([c]) => c).filter(c => S.cams.some(x => x.name === c) || DEMO);
+  const unseen = S.cams.map(c => c.name).filter(c => !camInfo(c).status || camInfo(c).status === "unknown");
+  const recent = S.clips.slice(-6).reverse();
+  v.innerHTML = banner + `<div class="tiles">${tiles}</div>
+    ${down.length ? `<div class="downrow">${ic("battery",20)}<span><b>Taken down:</b> ${down.map(c => esc(disp(c))).join(", ")}</span></div>` : ""}
+    ${unseen.length && Object.keys(S.state.refs || {}).some(k => (S.state.refs[k] || []).length) ? `<div class="downrow">${ic("hist",20)}<span>Waiting to recognise: ${unseen.map(c => esc(disp(c))).join(", ")} (next motion)</span></div>` : ""}
+    <button class="pill tonal" id="mountBtn" style="margin-top:12px;width:100%;height:44px;justify-content:center">${ic("pin",20)} I just mounted a camera</button>
+    ${needsTeaching() ? `<button class="card sumcard" id="teachCard" style="margin-top:12px">${ic("cam")}<div style="flex:1"><div style="font-weight:600">Teach your places</div>
+      <div class="sub">Pick a few pictures of each place so cameras are recognised wherever you put them.</div></div></button>` : ""}
+    <div class="section-h"><h3>Recent events</h3><button class="link" id="seeAll">See all</button></div>
+    <div id="recent">${recent.length ? recent.map(evRow).join("") : `<div class="empty">Nothing recorded yet.</div>`}</div>`;
+  v.querySelectorAll("[data-place]").forEach(t => t.onclick = () => go("place", {place: t.dataset.place}));
+  if ($("mvOk")) $("mvOk").onclick = () => { store.set("seenMoves", m.at); renderCameras(); };
+  if ($("mvFix")) $("mvFix").onclick = () => { store.set("seenMoves", m.at); mountSheet(m.camera); };
+  $("mountBtn").onclick = () => mountSheet();
+  if ($("teachCard")) $("teachCard").onclick = () => { const p = S.places.find(p => !(S.state.refs[p.id] || []).length); placeSheet(p.id); };
+  $("seeAll").onclick = () => go("history");
+  bindEvRows(v); observeThumbs(v);
+}
+const needsTeaching = () => S.places.some(p => !(S.state.refs[p.id] || []).length);
 function renderCameras(){
   const v = $("v-cameras");
+  if (hasPlaces()) return renderPlaces(v);
   const tiles = S.cams.map(cam => {
     const l = latestOf(cam.name), fresh = l && Date.now() - l.end < 15 * 6e4;
     return `<button class="tile" data-cam="${esc(cam.name)}" ${l ? `data-id="${l.id}"` : ""}>
@@ -582,9 +694,12 @@ function renderCameras(){
   }).join("");
   const recent = S.clips.slice(-6).reverse();
   v.innerHTML = `<div class="tiles">${tiles || `<div class="empty" style="grid-column:1/-1">No cameras have recorded yet.</div>`}</div>
+    ${S.mine ? `<button class="card sumcard" id="setupPlaces" style="margin-top:12px">${ic("pin")}<div style="flex:1"><div style="font-weight:600">Set up places</div>
+      <div class="sub">Name the spots your cameras go, so recordings follow the place, not the camera.</div></div></button>` : ""}
     <div class="section-h"><h3>Recent events</h3><button class="link" id="seeAll">See all</button></div>
     <div id="recent">${recent.length ? recent.map(evRow).join("") : `<div class="empty">Nothing recorded yet.</div>`}</div>`;
   v.querySelectorAll(".tile").forEach(t => t.onclick = () => go("camera", {cam: t.dataset.cam}));
+  if ($("setupPlaces")) $("setupPlaces").onclick = setupPlaces;
   $("seeAll").onclick = () => go("history");
   bindEvRows(v); observeThumbs(v);
 }
@@ -614,11 +729,163 @@ function renderCamera(){
   if ($("pLatest")) $("pLatest").onclick = () => play(l);
 }
 
+/* ===================================================================== PLACE PAGE */
+function renderPlace(){
+  parkPlayer();
+  const v = $("v-camera"), pid = S.placeId, p = S.places.find(x => x.id === pid);
+  if (!p) return go("cameras");
+  const list = S.clips.filter(c => c.place === pid).reverse(), cam = camAt(pid);
+  const today = list.filter(c => c.day === dayKey(new Date()));
+  v.innerHTML = `<div class="pslot sticky-player" id="camSlot"></div><div class="pinfo hidden" id="camInfo"></div>
+    <div class="downrow" style="margin-top:8px">${ic(cam ? "cam" : "battery",20)}<span style="flex:1">${cam ? "Camera here: <b>" + esc(disp(cam)) + "</b>" : "No camera is here right now"}
+      ${placePaused(p) ? " · <b>Paused</b>" : ""}</span><button class="pill" id="plMount">Change</button></div>
+    <div class="section-h"><h3>History</h3><span style="font-size:13px;color:var(--on2)">${today.length} today · ${list.length} in 30 days</span></div>
+    <div id="camList">${groupByDay(list)}</div>`;
+  $("camTitleEdit") && $("camTitleEdit").remove();
+  if (S.mine){ const b = document.createElement("button"); b.className = "iconbtn"; b.id = "camTitleEdit"; b.innerHTML = ic("set");
+    b.setAttribute("aria-label", "Place settings"); b.onclick = () => placeSheet(pid); $("title").after(b); }
+  $("plMount").onclick = () => mountSheet(cam, pid);
+  bindEvRows(v); observeThumbs(v);
+  mountPlayer($("camSlot"), $("camInfo"));
+  const l = list[0];
+  showPoster(l, [
+    ...(cam && (CONFIG.DEVICE_ACCESS_PROJECT || DEMO) ? [`<button class="pill primary" id="pLive">${ic("live",20)} Watch live</button>`] : []),
+    ...(l ? [`<button class="pill" id="pLatest">${ic("play",20)} Latest event</button>`] : []),
+  ]);
+  if ($("pLive")) $("pLive").onclick = () => openLive(cam);
+  if ($("pLatest")) $("pLatest").onclick = () => play(l);
+}
+
+/* pictures */
+const imgCache = new Map();
+async function imgUrl(fileId){
+  if (imgCache.has(fileId)) return imgCache.get(fileId);
+  let u = null;
+  if (DEMO){ const c = S.clips[[...fileId].reduce((a, ch) => a + ch.charCodeAt(0), 0) % S.clips.length]; u = demoThumb(c); }
+  else { try{ u = URL.createObjectURL(await (await api("files/" + fileId + "?alt=media")).blob()); }catch{} }
+  imgCache.set(fileId, u); return u;
+}
+function paintPics(root){ root.querySelectorAll("[data-img]").forEach(async el => { const u = await imgUrl(el.dataset.img); if (u) el.style.backgroundImage = `url("${u}")`; }); }
+
+function setupPlaces(){
+  const names = (S.places.length ? S.places.map(p => p.name) : S.cams.map(c => defaultPlaceName(c.name))).slice(0, 8);
+  while (names.length < 4) names.push("");
+  sheet(`<h3>Your places</h3><p class="s">The spots where cameras get mounted. Recordings and alerts will use these names, whichever camera is there. You can rename them any time.</p>
+    ${names.map((n, i) => `<label class="field"><span>Place ${i + 1}</span><input type="text" data-pn="${i}" value="${esc(n)}" maxlength="30" placeholder="e.g. Driveway"></label>`).join("")}
+    <div class="row"><button class="pill" data-close>Cancel</button><button class="pill primary" id="spOk">Next: teach them</button></div>`);
+  $("spOk").onclick = async () => {
+    const vals = [...document.querySelectorAll("#sheetWrap [data-pn]")].map(x => x.value.trim());
+    const out = []; vals.forEach((n, i) => { if (!n) return; const old = S.places[i]; out.push(old ? {...old, name:n} : {id:"p" + Date.now().toString(36) + i, name:n, alerts:{mode:"always"}, sound:true}); });
+    if (!out.length) return toast("Name at least one place");
+    S.places = out;
+    try{ await saveSettings(); }catch(e){ return toast("Couldn't save: " + e.message); }
+    closeSheet(); go("cameras"); placeSheet(out[0].id);
+  };
+}
+
+function placeSheet(pid){
+  const p = S.places.find(x => x.id === pid); if (!p) return;
+  const refs = S.state.refs[pid] || [];
+  const a = p.alerts || {mode:"always"};
+  const pauseLbl = p.paused ? "Paused until you resume" : placePaused(p) ? "Paused until " + new Date(p.pauseUntil).toLocaleString([], {weekday:"short", hour:"numeric", minute:"2-digit"}) : "";
+  const hours = sel => [...Array(24).keys()].map(h => `<option value="${pad(h)}:00" ${sel === pad(h) + ":00" ? "selected" : ""}>${new Date(2000,0,1,h).toLocaleTimeString([], {hour:"numeric"})}</option>`).join("");
+  const w = sheet(`<h3>${esc(p.name)}</h3>
+    <label class="field"><span>Name</span><input type="text" id="psName" value="${esc(p.name)}" maxlength="30"></label>
+    <div class="field" style="margin-bottom:6px"><span>Pictures the recorder uses to recognise this place</span></div>
+    <p class="s" style="margin-top:0">${refs.length ? "Include at least one night picture so it's recognised in the dark." : "Pick 2–3 daytime pictures and 1–2 night pictures that clearly show this place."}</p>
+    <div class="pics" id="psPics">${refs.map(r => `<div class="pic" data-img="${esc(r.id)}"><span class="b">${r.night ? "Night" : "Day"}${r.auto ? " · learned" : ""}</span>
+      <button class="x" data-drop="${esc(r.id)}" aria-label="Remove picture">${ic("close",16)}</button></div>`).join("")}
+      <button class="pic" id="psAdd" style="background:var(--s2);display:grid;place-items:center;color:var(--primary)">${ic("plus")}</button></div>
+    <div class="field" style="margin-bottom:6px"><span>Recording ${pauseLbl ? "· " + esc(pauseLbl) : ""}</span></div>
+    <div class="seg">${[["", placePaused(p) ? "Resume now" : "On"],["1h","Pause 1 hour"],["morning","Pause until 7 am"],["manual","Pause until I resume"]].map(([k, l]) => `<button class="fchip${(!k && !placePaused(p)) ? " on" : ""}" data-pause="${k}">${l}</button>`).join("")}</div>
+    <div class="field" style="margin-bottom:6px"><span>Phone alerts</span></div>
+    <div class="seg">${[["always","Always"],["schedule","Only some hours"],["off","Off"]].map(([k, l]) => `<button class="fchip${a.mode === k ? " on" : ""}" data-am="${k}">${l}</button>`).join("")}</div>
+    <div class="pad ${a.mode === "schedule" ? "" : "hidden"}" id="psHours" style="display:flex;gap:10px;margin-bottom:14px">
+      <label class="field" style="margin:0;flex:1"><span>From</span><select id="psFrom">${hours(a.from || "22:00")}</select></label>
+      <label class="field" style="margin:0;flex:1"><span>Until</span><select id="psTo">${hours(a.to || "07:00")}</select></label></div>
+    <div class="seg">${[[true,"Alerts make a sound"],[false,"Silent alerts"]].map(([k, l]) => `<button class="fchip${(p.sound !== false) === k ? " on" : ""}" data-snd="${k}">${l}</button>`).join("")}</div>
+    <div class="row"><button class="pill" id="psDel" style="margin-right:auto;color:var(--danger)">Remove place</button><button class="pill" data-close>Cancel</button><button class="pill primary" id="psOk">Save</button></div>`);
+  paintPics(w);
+  let mode = a.mode || "always", sound = p.sound !== false, pause = null;
+  w.querySelectorAll("[data-am]").forEach(b => b.onclick = () => { mode = b.dataset.am; w.querySelectorAll("[data-am]").forEach(x => x.classList.toggle("on", x === b)); $("psHours").classList.toggle("hidden", mode !== "schedule"); });
+  w.querySelectorAll("[data-snd]").forEach(b => b.onclick = () => { sound = b.dataset.snd === "true"; w.querySelectorAll("[data-snd]").forEach(x => x.classList.toggle("on", x === b)); });
+  w.querySelectorAll("[data-pause]").forEach(b => b.onclick = () => { pause = b.dataset.pause; w.querySelectorAll("[data-pause]").forEach(x => x.classList.toggle("on", x === b)); });
+  w.querySelectorAll("[data-drop]").forEach(b => b.onclick = async e => { e.stopPropagation();
+    try{ await job("dropref", {place:pid, ref:b.dataset.drop}); S.state.refs[pid] = refs.filter(r => r.id !== b.dataset.drop); b.parentElement.remove(); toast("Picture removed"); }catch(err){ toast("Couldn't remove: " + err.message); } });
+  $("psAdd").onclick = async () => { await saveSheet(false); pickPictures(pid); };
+  $("psDel").onclick = async () => { if (!confirmInline($("psDel"), "Tap again to remove")) return;
+    S.places = S.places.filter(x => x.id !== pid); await saveSettings().catch(() => {}); closeSheet(); go("cameras"); toast("Place removed"); };
+  const saveSheet = async (done = true) => {
+    const q = {...p, name: $("psName").value.trim() || p.name, sound, alerts:{mode, from:$("psFrom").value, to:$("psTo").value}};
+    if (pause !== null){ q.paused = pause === "manual"; q.pauseUntil = "";
+      if (pause === "1h") q.pauseUntil = new Date(Date.now() + 36e5).toISOString();
+      if (pause === "morning"){ const d = new Date(); if (d.getHours() >= 7) d.setDate(d.getDate() + 1); d.setHours(7, 0, 0, 0); q.pauseUntil = d.toISOString(); } }
+    S.places = S.places.map(x => x.id === pid ? q : x);
+    try{ await saveSettings(); if (done){ closeSheet(); toast("Saved. The recorder picks it up within a minute."); rerender(); } }catch(e){ toast("Couldn't save: " + e.message); }
+  };
+  $("psOk").onclick = () => saveSheet(true);
+}
+function confirmInline(btn, msg){ if (btn.dataset.armed) return true; btn.dataset.armed = "1"; btn.textContent = msg; setTimeout(() => { delete btn.dataset.armed; btn.textContent = "Remove place"; }, 3000); return false; }
+
+function pickPictures(pid){
+  // one picture per camera every few hours, newest first, so the grid shows variety (day + night)
+  const out = [], lastBy = {};
+  for (let i = S.clips.length - 1; i >= 0 && out.length < 48; i--){
+    const c = S.clips[i]; if (!c.thumb && !DEMO) continue;
+    if (lastBy[c.cam] && lastBy[c.cam] - c.start < 3 * 36e5) continue;
+    lastBy[c.cam] = c.start; out.push(c);
+  }
+  const night = c => c.start.getHours() < 7 || c.start.getHours() >= 17;
+  let camF = "all"; const sel = new Set();
+  const w = sheet(`<h3>Pictures of ${esc(plName(pid))}</h3><p class="s">Tap every picture that shows ${esc(plName(pid))}. Pick a few in daylight and at least one at night.</p>
+    <div class="filters" style="margin:0 0 8px;padding:0 22px">${["all", ...S.cams.map(c => c.name)].map(c => `<button class="fchip${c === "all" ? " on" : ""}" data-cf="${esc(c)}">${c === "all" ? "All cameras" : esc(disp(c))}</button>`).join("")}</div>
+    <div class="pics" id="ppGrid"></div>
+    <div class="row"><span id="ppN" style="margin-right:auto;align-self:center;color:var(--on2);font-size:14px">None picked</span><button class="pill" data-close>Cancel</button><button class="pill primary" id="ppOk">Teach</button></div>`);
+  const draw = () => {
+    $("ppGrid").innerHTML = out.filter(c => camF === "all" || c.cam === camF).map(c => `<button class="pic${sel.has(c.id) ? " sel" : ""}" data-pc="${c.id}" data-id="${c.id}">
+      <span class="b">${night(c) ? "Night · " : ""}${esc(dayLabel(c.day).replace(/day,.*/, "day"))} ${fmtShort(c.start)}</span><span class="ck">${ic("check",16)}</span></button>`).join("") || `<div class="empty" style="grid-column:1/-1">No pictures yet.</div>`;
+    $("ppGrid").querySelectorAll("[data-pc]").forEach(b => { thumbUrl(S.clips.find(c => c.id === b.dataset.pc)).then(u => { if (u) b.style.backgroundImage = `url("${u}")`; });
+      b.onclick = () => { sel.has(b.dataset.pc) ? sel.delete(b.dataset.pc) : sel.add(b.dataset.pc); b.classList.toggle("sel"); $("ppN").textContent = sel.size ? sel.size + " picked" : "None picked"; }; });
+  };
+  w.querySelectorAll("[data-cf]").forEach(b => b.onclick = () => { camF = b.dataset.cf; w.querySelectorAll("[data-cf]").forEach(x => x.classList.toggle("on", x === b)); draw(); });
+  draw();
+  $("ppOk").onclick = async () => {
+    if (!sel.size) return toast("Pick at least one picture");
+    const thumbs = [...sel].map(id => S.clips.find(c => c.id === id)).map(c => DEMO ? c.id : c.thumb).filter(Boolean);
+    try{ await job("addrefs", {place:pid, thumbs}); closeSheet();
+      toast(DEMO ? "Taught" : "Teaching… the recorder adds them within a minute, then re-checks past clips.", 4000);
+      if (DEMO) placeSheet(pid); else setTimeout(async () => { await loadState(); }, 60e3);
+    }catch(e){ toast("Couldn't send: " + e.message); }
+  };
+}
+
+function mountSheet(cam, place){
+  let c = cam || null, pl = place || null;
+  const w = sheet(`<h3>I just mounted a camera</h3><p class="s">Tell the recorder where it is. It still checks for itself, but this is instant, and it learns the view from this camera's next clips.</p>
+    <div class="field" style="margin-bottom:0"><span>Which camera?</span></div>
+    ${S.cams.map(x => `<button class="radio${x.name === c ? " on" : ""}" data-mc="${esc(x.name)}"><span class="o"></span><span><div>${esc(disp(x.name))}</div><div class="s2">${esc(camWhere(x.name))}</div></span></button>`).join("")}
+    <div class="field" style="margin:10px 22px 0"><span>Where is it now?</span></div>
+    ${S.places.map(p => `<button class="radio${p.id === pl ? " on" : ""}" data-mp="${p.id}"><span class="o"></span><span><div>${esc(p.name)}</div><div class="s2">${camAt(p.id) ? "Now: " + esc(disp(camAt(p.id))) : "Empty"}</div></span></button>`).join("")}
+    <button class="radio" data-mp="off"><span class="o"></span><span><div>Taken down / charging</div><div class="s2">Pauses its clips and alerts</div></span></button>
+    <div class="row"><button class="pill" data-close>Cancel</button><button class="pill primary" id="mtOk">Save</button></div>`);
+  w.querySelectorAll("[data-mc]").forEach(b => b.onclick = () => { c = b.dataset.mc; w.querySelectorAll("[data-mc]").forEach(x => x.classList.toggle("on", x === b)); });
+  w.querySelectorAll("[data-mp]").forEach(b => b.onclick = () => { pl = b.dataset.mp; w.querySelectorAll("[data-mp]").forEach(x => x.classList.toggle("on", x === b)); });
+  $("mtOk").onclick = async () => {
+    if (!c || !pl) return toast("Pick the camera and where it is");
+    const place = pl === "off" ? null : pl;
+    try{ await job("mount", {camera:c, place});
+      if (!DEMO){ Object.values(S.state.cameras).forEach(o => { if (place && o.place === place && o.status === "mounted") o.status = "off"; });
+        S.state.cameras[c] = {...camInfo(c), status: place ? "mounted" : "off", place, how:"manual", since:new Date().toISOString()}; }
+      closeSheet(); toast(place ? `${disp(c)} is at ${plName(place)}` : `${disp(c)} marked as taken down`); rerender();
+    }catch(e){ toast("Couldn't save: " + e.message); }
+  };
+}
+
 /* ===================================================================== HISTORY PAGE */
 function filtered(){
   const f = S.f;
   return S.clips.filter(c => {
-    if (f.places && !f.places.includes(c.cam)) return false;
+    if (f.places && !f.places.includes(hasPlaces() ? c.place : c.cam)) return false;
     if (f.type === "kept"){ if (!c.keep) return false; }
     else if (f.type === "person" || f.type === "motion"){ if (c.trigger !== f.type) return false; }
     else if (f.type !== "all" && !c.tags.includes(f.type)) return false;
@@ -633,7 +900,9 @@ function renderHistory(){
   const v = $("v-history"), list = filtered().reverse(), f = S.f;
   const week = S.clips.filter(c => c.start >= Date.now() - 7*864e5), ppl = week.filter(c => c.trigger === "person").length;
   const tags = [...new Set(S.clips.flatMap(c => c.tags))];
-  const placeLbl = !f.places ? "All cameras" : f.places.length === 1 ? disp(f.places[0]) : f.places.length + " cameras";
+  if (f.places && hasPlaces() !== f.places.every(x => S.places.some(p => p.id === x))) f.places = null;   // switched cameras <-> places
+  const unit = hasPlaces() ? "places" : "cameras", nm = x => hasPlaces() ? plName(x) : disp(x);
+  const placeLbl = !f.places ? "All " + unit : f.places.length === 1 ? nm(f.places[0]) : f.places.length + " " + unit;
   const dayLbl = f.day === "all" ? "Last 30 days" : dayLabel(f.day);
   const timeLbl = !f.time ? "Any time" : (Object.values(TIMES).find(t => t[0] === f.time[0] && t[1] === f.time[1]) || [0,0,`${f.time[0]}:00–${f.time[1]}:00`])[2];
   v.innerHTML = `<div class="pslot sticky-player hidden" id="histSlot"></div><div class="pinfo hidden" id="histInfo"></div>
@@ -664,7 +933,7 @@ function evRow(c){
   return `<button class="ev${S.cur && S.cur.id === c.id ? " cur" : ""}" data-clip="${c.id}">
     <span class="th" data-id="${c.id}"><span class="d">${fmtDur((c.end - c.start)/1000)}</span></span>
     <span><span class="t1">${fmtShort(c.start)} ${typeChip(c.trigger)}${c.tags.map(t => `<span class="chip tag">${esc(t)}</span>`).join("")}</span>
-    <span class="t2">${esc(disp(c.cam))}${c.zones ? " · " + esc(c.zones.replace(/,/g, ", ")) : ""}</span></span>
+    <span class="t2">${esc(label(c))}${label(c) !== disp(c.cam) ? " · " + esc(disp(c.cam)) : ""}${c.zones ? " · " + esc(c.zones.replace(/,/g, ", ")) : ""}</span></span>
     ${c.keep ? `<span class="star">${ic("starF",18)}</span>` : "<span></span>"}</button>`;
 }
 function bindEvRows(root){ root.querySelectorAll("[data-clip]").forEach(b => b.onclick = () => {
@@ -676,13 +945,14 @@ function bindEvRows(root){ root.querySelectorAll("[data-clip]").forEach(b => b.o
 
 /* filter sheets */
 function pickPlaces(){
-  const sel = new Set(S.f.places || S.cams.map(c => c.name));
-  sheet(`<h3>Cameras</h3>${S.cams.map(c => `<label class="mi"><input type="checkbox" data-n="${esc(c.name)}" ${sel.has(c.name) ? "checked" : ""} style="width:20px;height:20px">
-    <span class="dot" style="width:12px;height:12px;border-radius:4px;background:${c.color}"></span>${esc(disp(c.name))}</label>`).join("")}
+  const items = hasPlaces() ? S.places.map((p, i) => ({k:p.id, n:p.name, col:CONFIG.CAMERA_COLORS[i % 6]})) : S.cams.map(c => ({k:c.name, n:disp(c.name), col:c.color}));
+  const sel = new Set(S.f.places || items.map(x => x.k));
+  sheet(`<h3>${hasPlaces() ? "Places" : "Cameras"}</h3>${items.map(c => `<label class="mi"><input type="checkbox" data-n="${esc(c.k)}" ${sel.has(c.k) ? "checked" : ""} style="width:20px;height:20px">
+    <span class="dot" style="width:12px;height:12px;border-radius:4px;background:${c.col}"></span>${esc(c.n)}</label>`).join("")}
     <div class="row"><button class="pill" id="pAll">Show all</button><button class="pill primary" id="pOk">Done</button></div>`);
   $("pAll").onclick = () => { S.f.places = null; saveFilters(); closeSheet(); renderHistory(); };
   $("pOk").onclick = () => { const on = [...document.querySelectorAll("#sheetWrap [data-n]")].filter(x => x.checked).map(x => x.dataset.n);
-    S.f.places = on.length === S.cams.length || !on.length ? null : on; saveFilters(); closeSheet(); renderHistory(); };
+    S.f.places = on.length === items.length || !on.length ? null : on; saveFilters(); closeSheet(); renderHistory(); };
 }
 function pickDay(){
   const counts = {}; S.clips.forEach(c => counts[c.day] = (counts[c.day] || 0) + 1);
@@ -717,7 +987,8 @@ function renderSummary(){
   const v = $("v-summary"), days = S.sumDays || 7, since = Date.now() - days * 864e5;
   const list = S.clips.filter(c => c.start >= since);
   const ppl = list.filter(c => c.trigger === "person").length;
-  const byCam = S.cams.map(c => [c.name, list.filter(x => x.cam === c.name).length]).sort((a, b) => b[1] - a[1]);
+  const byCam = (hasPlaces() ? S.places.map(p => [p.name, list.filter(x => x.place === p.id).length])
+    : S.cams.map(c => [disp(c.name), list.filter(x => x.cam === c.name).length])).sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...byCam.map(x => x[1]));
   const heat = Array.from({length:7}, () => Array(24).fill(0)); list.forEach(c => heat[c.start.getDay()][c.start.getHours()]++);
   const hmax = Math.max(1, ...heat.flat());
@@ -731,8 +1002,8 @@ function renderSummary(){
     <div class="stats"><div class="stat"><b>${list.length}</b><span>events</span></div>
       <div class="stat"><b>${ppl}</b><span>with people</span></div>
       <div class="stat"><b>${list.length ? hourName(bh) : "–"}</b><span>busiest hour</span></div></div>
-    <div class="card"><div style="font-weight:600;margin-bottom:4px">By camera</div>
-      ${byCam.map(([n, k]) => `<div class="hbar"><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(disp(n))}</span><span class="b"><div style="width:${k/max*100}%"></div></span><span class="n">${k}</span></div>`).join("")}
+    <div class="card"><div style="font-weight:600;margin-bottom:4px">By ${hasPlaces() ? "place" : "camera"}</div>
+      ${byCam.map(([n, k]) => `<div class="hbar"><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(n)}</span><span class="b"><div style="width:${k/max*100}%"></div></span><span class="n">${k}</span></div>`).join("")}
       ${Object.keys(tags).length ? `<div style="font-weight:600;margin:14px 0 4px">Also spotted</div>` + Object.entries(tags).map(([t, k]) => `<div class="hbar"><span>${esc(t)}</span><span class="b"><div style="width:${k/list.length*100}%"></div></span><span class="n">${k}</span></div>`).join("") : ""}
     </div>
     <div class="card" style="margin-top:12px"><div style="font-weight:600">When things happen</div>
@@ -807,9 +1078,9 @@ video.addEventListener("playing", () => pmsg(""));
 function markCurrent(){ document.querySelectorAll(".ev").forEach(e => e.classList.toggle("cur", !!S.cur && e.dataset.clip === S.cur.id)); }
 function updateInfo(){
   const c = S.cur; if (!c) return;
-  $("pWhat").innerHTML = `<span style="width:8px;height:8px;border-radius:2px;background:${camColor(c.cam)}"></span>${esc(disp(c.cam))}`;
+  $("pWhat").innerHTML = `<span style="width:8px;height:8px;border-radius:2px;background:${camColor(c.cam)}"></span>${esc(label(c))}`;
   if (S.info){ S.info.classList.remove("hidden");
-    S.info.innerHTML = `<div class="txt"><div class="t1">${esc(disp(c.cam))} · ${esc(c.trigger)}</div>
+    S.info.innerHTML = `<div class="txt"><div class="t1">${esc(label(c))} · ${esc(c.trigger)}</div>
       <div class="t2">${esc(dayLabel(c.day))}, ${fmtShort(c.start)}${c.tags.length ? " · " + esc(c.tags.join(", ")) : ""}</div></div>
       <button class="iconbtn" id="iPrev" data-i="prev" aria-label="Previous event">${ic("prev")}</button>
       <button class="iconbtn" id="iNext" data-i="next" aria-label="Next event">${ic("next")}</button>
@@ -819,7 +1090,7 @@ function updateInfo(){
     q("#iPrev").onclick = () => step(-1); q("#iNext").onclick = () => step(1);
     q("#iKeep").onclick = toggleKeep; q("#iMore").onclick = moreMenu; }
 }
-function neighbours(){ const list = S.view === "camera" ? S.clips.filter(c => c.cam === S.camName) : filtered(); return list; }
+function neighbours(){ return S.view === "camera" ? S.clips.filter(c => c.cam === S.camName) : S.view === "place" ? S.clips.filter(c => c.place === S.placeId) : filtered(); }
 function step(dir){
   const list = neighbours(); if (!S.cur) return;
   const i = list.findIndex(c => c.id === S.cur.id);
@@ -883,7 +1154,7 @@ function fullscreen(){
 function moreMenu(){
   const c = S.cur; if (!c) return;
   const owner = c.mine;
-  const w = sheet(`<h3>${esc(disp(c.cam))}</h3><p class="s">${esc(dayLabel(c.day))} at ${fmtClock(c.start)}</p>
+  const w = sheet(`<h3>${esc(label(c))}</h3><p class="s">${esc(dayLabel(c.day))} at ${fmtClock(c.start)}${label(c) !== disp(c.cam) ? " · " + esc(disp(c.cam)) : ""}</p>
     <button class="mi" data-a="speed">${ic("speed")}Playback speed<span class="r">${store.get("speed", 1)}×</span></button>
     <button class="mi" data-a="grid">${ic("grid")}Watch all cameras at this time</button>
     <button class="mi" data-a="keep">${ic(c.keep ? "starF" : "star")}${c.keep ? "Kept (tap to undo)" : "Keep past 30 days"}</button>
@@ -987,14 +1258,7 @@ function exportClip(){
   $("xSetB").onclick = () => { b = Math.ceil(video.currentTime || dur); if (b <= a) a = 0; upd(); };
   $("xGo").onclick = async () => {
     try{
-      if (!DEMO){
-        const job = {kind:"export", clip:c.id, from:a, to:b, label: disp(c.cam), start: c.start.toISOString()};
-        const meta = {name:`export-request-${Date.now()}.json`, parents:[await getRoot()], mimeType:"application/json",
-          appProperties:{nestrec:"job", status:"pending", kind:"export"}};
-        const r = await api("files?fields=id", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(meta)});
-        const id = (await r.json()).id;
-        await api("https://www.googleapis.com/upload/drive/v3/files/" + id + "?uploadType=media", {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify(job)});
-      }
+      await job("export", {clip:c.id, from:a, to:b, label: label(c), start: c.start.toISOString()});
       closeSheet(); toast("Making your evidence copy. Check Settings → Exports in a few minutes.", 4000);
     }catch(e){ toast("Couldn't start: " + e.message); }
   };
@@ -1121,9 +1385,14 @@ async function renderSettings(){
   <div class="set-group"><h4>Account</h4>
     <div class="set">${ic("person")}<div class="tx"><b>${esc(S.email || (DEMO ? "Demo mode" : "Signed in"))}</b><span>${owner ? "Owner of the recordings" : "Viewer (shared with you)"}</span></div></div>
     ${DEMO ? "" : `<button class="set" id="sOut">${ic("out")}<div class="tx"><b>Sign out</b></div></button>`}</div>
+  ${owner ? `<div class="set-group"><h4>Places</h4>
+    ${S.places.map(p => `<button class="set" data-pl="${p.id}">${ic("pin")}<div class="tx"><b>${esc(p.name)}</b>
+      <span>${camAt(p.id) ? esc(disp(camAt(p.id))) : "No camera"} · ${(S.state.refs[p.id] || []).length} picture(s)${placePaused(p) ? " · paused" : ""}${(p.alerts || {}).mode === "off" ? " · alerts off" : (p.alerts || {}).mode === "schedule" ? " · alerts " + p.alerts.from + "–" + p.alerts.to : ""}${p.sound === false ? " · silent" : ""}</span></div>${ic("edit")}</button>`).join("")}
+    <button class="set" id="sPlaces">${ic(hasPlaces() ? "edit" : "plus")}<div class="tx"><b>${hasPlaces() ? "Rename or add places" : "Set up places"}</b><span>Recordings follow the place, whichever camera is there</span></div></button>
+    ${hasPlaces() ? `<button class="set" id="sMount">${ic("cam")}<div class="tx"><b>I just mounted a camera</b></div></button>` : ""}</div>` : ""}
   <div class="set-group"><h4>Cameras</h4>
     ${S.cams.map(c => `<button class="set" data-ren="${esc(c.name)}"><span class="dot" style="background:${c.color}"></span><div class="tx"><b>${esc(disp(c.name))}</b>
-      <span>${disp(c.name) !== c.name ? "Originally " + esc(c.name) : "Tap to rename"}</span></div>${owner ? ic("edit") : ""}</button>`).join("")}</div>
+      <span>${[camWhere(c.name), disp(c.name) !== c.name ? "Originally " + esc(c.name) : "Tap to rename"].filter(Boolean).join(" · ")}</span></div>${owner ? ic("edit") : ""}</button>`).join("")}</div>
   <div class="set-group"><h4>Appearance</h4>
     <div class="set">${ic("theme")}<div class="tx"><b>Theme</b><span>Follows your phone unless you pick one</span></div></div>
     <div class="seg" style="margin:0 18px 14px">${[["auto","Phone setting"],["light","Light"],["dark","Dark"]].map(([k, l]) => `<button class="fchip${theme === k ? " on" : ""}" data-theme-pick="${k}">${l}</button>`).join("")}</div></div>
@@ -1142,6 +1411,9 @@ async function renderSettings(){
     <button class="set" id="sKeys">${ic("key")}<div class="tx"><b>Keyboard shortcuts</b><span>For computers</span></div></button>
     <div class="set"><div class="tx"><span>Recordings are kept ${CONFIG.RETENTION_DAYS} days unless starred. Everything stays in your Google Drive.</span></div></div></div>`;
   v.querySelectorAll("[data-ren]").forEach(b => b.onclick = () => owner ? askRename(b.dataset.ren) : toast("Only the owner can rename cameras"));
+  v.querySelectorAll("[data-pl]").forEach(b => b.onclick = () => placeSheet(b.dataset.pl));
+  if ($("sPlaces")) $("sPlaces").onclick = setupPlaces;
+  if ($("sMount")) $("sMount").onclick = () => mountSheet();
   v.querySelectorAll("[data-theme-pick]").forEach(b => b.onclick = () => { store.set("theme", b.dataset.themePick); applyTheme(); renderSettings(); });
   if ($("sOut")) $("sOut").onclick = signOut;
   $("sInstall").onclick = () => installPrompt ? doInstall() : toast("Use your browser menu: Install app / Add to Home Screen", 4000);
@@ -1191,7 +1463,7 @@ function addGuest(){
           body: JSON.stringify({role:"reader", type:"user", emailAddress:email})});
         permId = (await r.json()).id;
       }
-      S.guests = S.guests.filter(g => g.email !== email).concat({email, until: until.toISOString(), permId});
+      S.guests = S.guests.filter(g => g.email !== email).concat({email, until: until.toISOString(), permId, fresh:true});
       await saveSettings(); closeSheet(); toast("Access given until " + until.toLocaleDateString([], {month:"short", day:"numeric"})); renderGuests();
     }catch(e){ toast("Couldn't give access: " + e.message); }
   };
@@ -1254,7 +1526,7 @@ $("installBtn").onclick = doInstall;
 
 /* ===================================================================== START-UP */
 async function refresh(){
-  try{ await loadSettings(); S.clips = (await loadClips()).sort((a, b) => a.start - b.start); }
+  try{ await Promise.all([loadSettings(), loadState()]); S.clips = (await loadClips()).sort((a, b) => a.start - b.start); }
   catch(e){ toast("Couldn't load recordings: " + e.message); return; }
   S.mine = DEMO || S.clips.length === 0 || S.clips.some(c => c.mine);
   const names = [...new Set(S.clips.map(c => c.cam))].sort();
@@ -1273,6 +1545,7 @@ function startApp(){
     const want = qs.get("live");
     if (want){ const cam = S.cams.find(c => c.name === want || disp(c.name) === want); go("camera", {cam: cam ? cam.name : want}); openLive(want); return; }
     if (h.startsWith("camera-")) go("camera", {cam: h.slice(7)});
+    else if (h.startsWith("place-")) go("place", {place: h.slice(6)});
     else if (["history","settings","summary","cameras"].includes(h)) go(h);
     else if (qs.get("view")) go(qs.get("view"));
   });
