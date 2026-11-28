@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Camera Archive</title>
+<style>
+/* ===================================================================== THEME
+   Tweak these to restyle the whole app. */
+:root{
+  --bg:#0e1013; --panel:#16191e; --panel2:#1c2027; --line:#262b33;
+  --text:#e8eaed; --dim:#8b929c; --faint:#5b616b;
+  --accent:#f5a524;           /* motion */
+  --person:#4cc2ff;           /* person */
+  --danger:#ff5d5d;
+  --radius:10px;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Ubuntu, Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Ubuntu Mono", Menlo, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.4 var(--font);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+select{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+.hidden{display:none!important}
+
+/* ===================================================================== LAYOUT */
+.app{display:grid;grid-template-columns:240px 1fr;grid-template-rows:52px 1fr;height:100vh;height:100dvh}
+header{grid-column:1/3;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+header .brand{display:flex;align-items:center;gap:9px;font-weight:650;letter-spacing:.2px}
+header .brand i{width:10px;height:10px;border-radius:50%;background:var(--danger);box-shadow:0 0 0 3px #ff5d5d33}
+header .grow{flex:1}
+header .who{color:var(--dim);font-size:13px}
+.btn{padding:7px 12px;border-radius:8px;background:var(--panel2);border:1px solid var(--line)}
+.btn:hover{border-color:#3a414c}
+.btn.primary{background:var(--text);color:#111;border-color:transparent;font-weight:600}
+.demo-tag{font-size:11px;padding:2px 7px;border-radius:99px;background:#f5a52422;color:var(--accent);font-weight:600}
+
+aside{border-right:1px solid var(--line);background:var(--panel);overflow:auto;padding:14px 10px 30px}
+aside h3{margin:14px 8px 6px;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--faint);font-weight:600}
+.cam{display:flex;align-items:center;gap:10px;width:100%;padding:8px;border-radius:8px;text-align:left}
+.cam:hover{background:var(--panel2)}
+.cam .dot{width:10px;height:10px;border-radius:3px;flex:none}
+.cam.off{opacity:.4}
+.cam .n{flex:1}
+.cam .c,.day .c{color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums}
+.day{display:flex;align-items:center;justify-content:space-between;width:100%;padding:7px 8px;border-radius:8px}
+.day:hover{background:var(--panel2)}
+.day.sel{background:var(--text);color:#111}
+.day.sel .c{color:#555}
+.day.empty{color:var(--faint)}
+.filters{display:flex;gap:4px;padding:0 6px}
+.chip{padding:5px 10px;border-radius:99px;border:1px solid var(--line);font-size:12px;color:var(--dim)}
+.chip.on{background:var(--panel2);color:var(--text);border-color:#3a414c}
+
+main{overflow:auto;padding:16px;display:flex;flex-direction:column;gap:14px;min-width:0}
+
+/* ===================================================================== PLAYER */
+.player{position:relative;background:#000;border-radius:var(--radius);overflow:hidden;aspect-ratio:16/9;max-height:62vh;width:100%;margin:0 auto}
+.player video{width:100%;height:100%;display:block;object-fit:contain;background:#000}
+.player .overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;color:var(--dim);pointer-events:none;text-align:center;padding:20px}
+.player .badge{position:absolute;top:12px;left:12px;display:flex;gap:8px;align-items:center;background:#000a;padding:5px 10px;border-radius:7px;font-size:13px;backdrop-filter:blur(6px)}
+.player .clock{position:absolute;top:12px;right:12px;background:#000a;padding:5px 10px;border-radius:7px;font:600 13px var(--mono);backdrop-filter:blur(6px)}
+.bar{height:4px;width:180px;background:#ffffff22;border-radius:2px;overflow:hidden}
+.bar>div{height:100%;background:var(--text);width:0}
+.player:fullscreen{max-height:none;border-radius:0}
+
+.controls{display:flex;align-items:center;gap:4px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:8px 10px}
+.controls .ic{width:38px;height:38px;border-radius:8px;display:grid;place-items:center}
+.controls .ic:hover{background:var(--panel2)}
+.controls .ic svg{width:20px;height:20px;fill:currentColor}
+.controls .ic.big{width:44px;height:44px;background:var(--text);color:#111;border-radius:50%}
+.controls .ic.big:hover{background:#fff}
+.controls .ic.on{color:var(--accent)}
+.controls .time{font:12px var(--mono);color:var(--dim);min-width:92px;text-align:center}
+.controls .sep{width:1px;height:24px;background:var(--line);margin:0 4px}
+.seek{flex:1;min-width:140px}
+input[type=range]{-webkit-appearance:none;appearance:none;background:transparent;height:24px;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,var(--text) var(--p,0%),#ffffff26 var(--p,0%))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:#fff;margin-top:-5px}
+input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:#ffffff26}
+input[type=range]::-moz-range-progress{height:4px;border-radius:2px;background:var(--text)}
+input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radius:50%;background:#fff}
+.vol{width:80px}
+
+/* ===================================================================== TIMELINE */
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.panel-h{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.panel-h h2{margin:0;font-size:14px;font-weight:600}
+.panel-h .sub{color:var(--dim);font-size:12px}
+.tl{position:relative;user-select:none}
+.tl-row{display:grid;grid-template-columns:110px 1fr;align-items:center;height:30px}
+.tl-row .lab{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px}
+.tl-track{position:relative;height:20px;background:var(--panel2);border-radius:5px;cursor:pointer}
+.tl-ev{position:absolute;top:3px;bottom:3px;min-width:3px;border-radius:2px;opacity:.85}
+.tl-ev:hover{opacity:1;outline:2px solid #fff6}
+.tl-ev.cur{outline:2px solid #fff;opacity:1}
+.tl-axis{display:grid;grid-template-columns:110px 1fr;margin-top:4px}
+.tl-axis .ticks{position:relative;height:16px;font:10px var(--mono);color:var(--faint)}
+.tl-axis .ticks span{position:absolute;transform:translateX(-50%)}
+.tl-now{position:absolute;top:0;bottom:20px;width:2px;background:var(--danger);pointer-events:none}
+.tl-tip{position:fixed;z-index:50;background:#000e;border:1px solid var(--line);padding:6px 9px;border-radius:7px;font-size:12px;pointer-events:none;white-space:nowrap}
+
+/* ===================================================================== CLIP GRID */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}
+.clip{background:var(--panel2);border:1px solid var(--line);border-radius:9px;overflow:hidden;text-align:left;display:flex;flex-direction:column}
+.clip:hover{border-color:#3a414c}
+.clip.cur{border-color:var(--text);box-shadow:0 0 0 1px var(--text)}
+.clip .th{aspect-ratio:16/9;background:#0a0b0d center/cover no-repeat;position:relative}
+.clip .dur{position:absolute;right:6px;bottom:6px;background:#000b;font:11px var(--mono);padding:1px 5px;border-radius:4px}
+.clip .meta{padding:7px 9px;display:flex;align-items:center;gap:7px;font-size:12px}
+.clip .meta b{font:600 12px var(--mono)}
+.clip .meta .cn{color:var(--dim);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;padding:2px 6px;border-radius:4px}
+.tag.motion{background:#f5a52426;color:var(--accent)}
+.tag.person{background:#4cc2ff26;color:var(--person)}
+.empty-state{color:var(--dim);text-align:center;padding:30px}
+
+/* ===================================================================== MODAL / TOAST */
+.modal{position:fixed;inset:0;background:#000a;display:grid;place-items:center;z-index:100;padding:20px}
+.modal .box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;max-width:440px;width:100%}
+.modal h3{margin:0 0 8px}
+.modal p{color:var(--dim);margin:0 0 18px}
+.modal .row{display:flex;gap:8px;justify-content:flex-end}
+.btn.danger{background:var(--danger);color:#fff;border-color:transparent}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:13px;margin-bottom:16px}
+kbd{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 6px}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:#111;padding:9px 16px;border-radius:9px;font-weight:600;z-index:200}
+
+/* ===================================================================== SIGN-IN */
+.signin{grid-column:1/3;display:grid;place-items:center;padding:30px}
+.signin .box{max-width:420px;text-align:center}
+.signin h1{font-size:26px;margin:0 0 10px}
+.signin p{color:var(--dim);margin:0 0 22px}
+
+/* ===================================================================== SMALL SCREENS */
+.menu-btn{display:none}
+@media (max-width:820px){
+  .app{grid-template-columns:1fr}
+  header{grid-column:1}
+  .menu-btn{display:grid}
+  aside{position:fixed;top:52px;left:0;bottom:0;width:260px;z-index:40;transform:translateX(-100%);transition:transform .2s;box-shadow:10px 0 30px #0008}
+  aside.open{transform:none}
+  main{padding:10px}
+  .vol,.hide-sm{display:none}
+  .tl-row,.tl-axis{grid-template-columns:70px 1fr}
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header>
+    <button class="ic menu-btn btn" id="menuBtn" aria-label="Menu">☰</button>
+    <div class="brand"><i></i>Camera Archive</div>
+    <span class="demo-tag hidden" id="demoTag">DEMO DATA</span>
+    <div class="grow"></div>
+    <span class="who" id="who"></span>
+    <button class="btn hidden" id="refreshBtn" title="Reload clip list (R)">Refresh</button>
+    <button class="btn" id="helpBtn" title="Keyboard shortcuts (?)">?</button>
+    <button class="btn hidden" id="signOutBtn">Sign out</button>
+  </header>
+
+  <section class="signin" id="signin">
+    <div class="box">
+      <h1>Your camera footage</h1>
+      <p>Sign in with the Google account where your recordings are saved. Clips stay in your Drive. This page only reads them.</p>
+      <button class="btn primary" id="signInBtn">Sign in with Google</button>
+      <p style="margin-top:18px;font-size:12px"><a href="?demo" style="color:var(--dim)">View with demo data</a></p>
+    </div>
+  </section>
+
+  <aside id="side" class="hidden">
+    <h3>Cameras</h3>
+    <div id="camList"></div>
+    <h3>Show</h3>
+    <div class="filters" id="filters">
+      <button class="chip on" data-f="all">All</button>
+      <button class="chip" data-f="person">People</button>
+      <button class="chip" data-f="motion">Motion</button>
+    </div>
+    <h3>Days</h3>
+    <div id="dayList"></div>
+  </aside>
+
+  <main id="main" class="hidden">
+    <div class="player" id="player">
+      <video id="video" playsinline preload="auto"></video>
+      <div class="overlay" id="overlay"><div>Pick a clip to start</div></div>
+      <div class="badge hidden" id="badge"></div>
+      <div class="clock hidden" id="clock"></div>
+    </div>
+
+    <div class="controls" id="controls">
+      <button class="ic" id="prevBtn" title="Previous clip (P)"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></button>
+      <button class="ic" id="backBtn" title="Back 10s (← or J)"><svg viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7c3.3 0 6 2.7 6 6s-2.7 6-6 6-6-2.7-6-6H4c0 4.4 3.6 8 8 8s8-3.6 8-8-3.6-8-8-8z"/><text x="12" y="16" font-size="6.5" text-anchor="middle" font-family="sans-serif" font-weight="700">10</text></svg></button>
+      <button class="ic big" id="playBtn" title="Play/Pause (Space or K)"><svg viewBox="0 0 24 24" id="playIcon"><path d="M8 5v14l11-7z"/></svg></button>
+      <button class="ic" id="fwdBtn" title="Forward 10s (→ or L)"><svg viewBox="0 0 24 24"><path d="M12 5V1l5 5-5 5V7c-3.3 0-6 2.7-6 6s2.7 6 6 6 6-2.7 6-6h2c0 4.4-3.6 8-8 8s-8-3.6-8-8 3.6-8 8-8z"/><text x="12" y="16" font-size="6.5" text-anchor="middle" font-family="sans-serif" font-weight="700">10</text></svg></button>
+      <button class="ic" id="nextBtn" title="Next clip (N)"><svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
+      <span class="time" id="time">0:00 / 0:00</span>
+      <input type="range" class="seek" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+      <span class="sep hide-sm"></span>
+      <button class="ic hide-sm" id="frameBack" title="Previous frame (,)"><svg viewBox="0 0 24 24"><path d="M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg></button>
+      <button class="ic hide-sm" id="frameFwd" title="Next frame (.)"><svg viewBox="0 0 24 24"><path d="M10 6 8.6 7.4 13.2 12l-4.6 4.6L10 18l6-6z"/></svg></button>
+      <select id="speed" title="Speed ([ and ])">
+        <option value="0.5">0.5×</option><option value="1" selected>1×</option>
+        <option value="1.5">1.5×</option><option value="2">2×</option>
+        <option value="4">4×</option><option value="8">8×</option>
+      </select>
+      <button class="ic" id="muteBtn" title="Mute (M)"><svg viewBox="0 0 24 24" id="volIcon"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/></svg></button>
+      <input type="range" class="vol" id="vol" min="0" max="100" value="100" aria-label="Volume">
+      <span class="sep"></span>
+      <button class="ic on" id="autoBtn" title="Auto-play next clip (A)"><svg viewBox="0 0 24 24"><path d="M12 4V1L8 5l4 4V6c3.3 0 6 2.7 6 6 0 1-.3 2-.7 2.8l1.5 1.5A8 8 0 0 0 20 12c0-4.4-3.6-8-8-8zm0 14c-3.3 0-6-2.7-6-6 0-1 .3-2 .7-2.8L5.2 7.7A8 8 0 0 0 4 12c0 4.4 3.6 8 8 8v3l4-4-4-4v3z"/></svg></button>
+      <button class="ic" id="dlBtn" title="Download clip (D)"><svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg></button>
+      <button class="ic" id="delBtn" title="Delete clip (Delete)"><svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button>
+      <button class="ic" id="fsBtn" title="Full screen (F)"><svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg></button>
+    </div>
+
+    <section class="panel">
+      <div class="panel-h"><h2 id="dayTitle">Timeline</h2><span class="sub" id="daySub"></span></div>
+      <div class="tl" id="timeline"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-h"><h2>Clips</h2><span class="sub" id="clipCount"></span></div>
+      <div class="grid" id="grid"></div>
+    </section>
+  </main>
+</div>
+
+<div class="tl-tip hidden" id="tip"></div>
+
+<div class="modal hidden" id="modal"><div class="box" id="modalBox"></div></div>
+
+<script>
+/* =====================================================================
+   SETTINGS - edit these
+   ===================================================================== */
+const CONFIG = {
+  CLIENT_ID: "397176713980-1o491akun0a8rvtqin9bkgel5bims4vd.apps.googleusercontent.com",                // your OAuth Web client ID (README step 9)
+  RETENTION_DAYS: 30,
+  CACHE_CLIPS: 4,               // how many downloaded clips to keep in memory
+  CAMERA_COLORS: ["#f5a524","#4cc2ff","#a78bfa","#34d399","#f472b6","#fb923c","#60a5fa","#facc15"],
+};
+const SCOPE = "https://www.googleapis.com/auth/drive.file";
+const DEMO = new URLSearchParams(location.search).has("demo") || !CONFIG.CLIENT_ID && location.protocol === "file:";
+
+/* ===================================================================== STATE */
+const S = {
+  token: null, tokenClient: null,
+  clips: [],              // all clips, sorted by start time
+  cams: [],               // [{name,color,on}]
+  day: null,              // 'YYYY-MM-DD'
+  filter: "all",
+  cur: null,              // current clip
+  autoplay: true,
+  blobs: new Map(),       // clip id -> object URL (LRU)
+  thumbs: new Map(),
+  loadingId: null,
+};
+const $ = id => document.getElementById(id);
+const video = $("video");
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem("camarchive."+k); return v==null ? d : JSON.parse(v); }catch{ return d; } },
+  set(k, v){ try{ localStorage.setItem("camarchive."+k, JSON.stringify(v)); }catch{} },
+};
+
+/* ===================================================================== HELPERS */
+const pad = n => String(n).padStart(2,"0");
+const fmtDur = s => { s = Math.max(0, Math.round(s||0)); return Math.floor(s/60)+":"+pad(s%60); };
+const fmtClock = d => d.toLocaleTimeString([], {hour:"numeric", minute:"2-digit", second:"2-digit"});
+const fmtShort = d => d.toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
+const dayKey = d => d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
+const dayLabel = k => {
+  const today = dayKey(new Date()), y = new Date(); y.setDate(y.getDate()-1);
+  if (k === today) return "Today";
+  if (k === dayKey(y)) return "Yesterday";
+  const [Y,M,D] = k.split("-").map(Number);
+  return new Date(Y,M-1,D).toLocaleDateString([], {weekday:"short", month:"short", day:"numeric"});
+};
+const camColor = name => (S.cams.find(c => c.name === name) || {}).color || "#888";
+function toast(msg){ const t = document.createElement("div"); t.className="toast"; t.textContent=msg; document.body.append(t); setTimeout(()=>t.remove(), 2200); }
+function visibleClips(){
+  const on = new Set(S.cams.filter(c=>c.on).map(c=>c.name));
+  return S.clips.filter(c => c.day === S.day && on.has(c.cam) && (S.filter === "all" || c.trigger === S.filter));
+}
+
+/* ===================================================================== GOOGLE DRIVE */
+async function api(path, opts = {}, retry = true){
+  const r = await fetch(path.startsWith("http") ? path : "https://www.googleapis.com/drive/v3/" + path,
+    {...opts, headers: {...(opts.headers||{}), Authorization: "Bearer " + S.token}});
+  if (r.status === 401 && retry){ await getToken(""); return api(path, opts, false); }
+  if (!r.ok) throw new Error("Drive error " + r.status);
+  return r;
+}
+function getToken(prompt){
+  return new Promise((resolve, reject) => {
+    S.tokenClient.callback = resp => {
+      if (resp.error) return reject(resp);
+      S.token = resp.access_token; resolve();
+    };
+    S.tokenClient.requestAccessToken({prompt});
+  });
+}
+async function loadClipsFromDrive(){
+  const q = "appProperties has { key='nestrec' and value='clip' } and trashed = false";
+  let page = "", out = [];
+  do {
+    const params = new URLSearchParams({q, pageSize:"1000", spaces:"drive",
+      fields:"nextPageToken,files(id,name,size,appProperties)"});
+    if (page) params.set("pageToken", page);
+    const j = await (await api("files?" + params)).json();
+    out = out.concat(j.files || []); page = j.nextPageToken;
+  } while (page);
+  return out.map(f => {
+    const p = f.appProperties || {};
+    const start = new Date(p.start), end = new Date(p.end || p.start);
+    return {id:f.id, name:f.name, cam:p.camera||"Camera", start, end, day:p.day||dayKey(start),
+            trigger:p.trigger||"motion", thumb:p.thumb||"", size:+f.size||0};
+  });
+}
+async function fetchMedia(id, onProgress){
+  if (DEMO) return "demo.mp4";
+  const r = await api("files/" + id + "?alt=media");
+  const total = +r.headers.get("content-length") || 0;
+  const reader = r.body.getReader(); const chunks = []; let got = 0;
+  for(;;){ const {done, value} = await reader.read(); if (done) break; chunks.push(value); got += value.length; onProgress && total && onProgress(got/total); }
+  return URL.createObjectURL(new Blob(chunks, {type: r.headers.get("content-type") || "video/mp4"}));
+}
+
+/* ===================================================================== DEMO DATA */
+function demoClips(){
+  const names = ["Backyard","Driveway","Side gate"], out = []; let n = 0;
+  let seed = 7; const rnd = () => (seed = (seed*16807) % 2147483647) / 2147483647;
+  for (let d = 0; d < CONFIG.RETENTION_DAYS; d++){
+    const base = new Date(); base.setHours(0,0,0,0); base.setDate(base.getDate()-d);
+    const count = 4 + Math.floor(rnd()*14);
+    for (let i = 0; i < count; i++){
+      const hr = rnd() < .8 ? 6 + rnd()*16 : rnd()*24;
+      const start = new Date(base.getTime() + hr*3600e3);
+      if (start > new Date()) continue;
+      const len = 180 + Math.floor(rnd()*220);
+      out.push({id:"demo"+(n++), name:"", cam:names[Math.floor(rnd()*3)], start,
+        end:new Date(start.getTime()+len*1000), day:dayKey(start),
+        trigger: rnd() < .35 ? "person" : "motion", thumb:"", size:0});
+    }
+  }
+  return out;
+}
+function demoThumb(c){
+  const cv = document.createElement("canvas"); cv.width = 320; cv.height = 180;
+  const g = cv.getContext("2d"), h = [...c.cam].reduce((a,ch)=>a+ch.charCodeAt(0),0);
+  const sky = g.createLinearGradient(0,0,0,180);
+  const night = c.start.getHours() < 7 || c.start.getHours() > 18;
+  sky.addColorStop(0, night ? "#0b1020" : `hsl(${200+h%20},40%,62%)`); sky.addColorStop(1, night ? "#1a2233" : `hsl(${90+h%40},25%,38%)`);
+  g.fillStyle = sky; g.fillRect(0,0,320,180);
+  g.fillStyle = night ? "#0006" : "#0003";
+  for (let i=0;i<5;i++) g.fillRect((h*37+i*71)%300, 90+(i*13)%40, 30+(h+i*17)%50, 90);
+  if (c.trigger === "person"){ g.fillStyle = "#000a"; g.beginPath(); g.arc(160,95,9,0,7); g.fill(); g.fillRect(151,105,18,40); }
+  g.fillStyle = "#fffb"; g.font = "600 12px sans-serif"; g.fillText(c.cam.toUpperCase(), 10, 20);
+  return cv.toDataURL("image/jpeg", .7);
+}
+
+/* ===================================================================== RENDER: SIDEBAR */
+function setupCams(){
+  const saved = store.get("camsOff", []);
+  const names = [...new Set(S.clips.map(c => c.cam))].sort();
+  S.cams = names.map((name,i) => ({name, color: CONFIG.CAMERA_COLORS[i % CONFIG.CAMERA_COLORS.length], on: !saved.includes(name)}));
+}
+function renderSide(){
+  const dayClips = S.clips.filter(c => c.day === S.day);
+  $("camList").innerHTML = "";
+  for (const cam of S.cams){
+    const b = document.createElement("button");
+    b.className = "cam" + (cam.on ? "" : " off");
+    b.innerHTML = `<span class="dot" style="background:${cam.color}"></span><span class="n"></span><span class="c">${dayClips.filter(c=>c.cam===cam.name).length}</span>`;
+    b.querySelector(".n").textContent = cam.name;
+    b.title = "Show/hide this camera";
+    b.onclick = () => { cam.on = !cam.on; store.set("camsOff", S.cams.filter(c=>!c.on).map(c=>c.name)); renderAll(); };
+    $("camList").append(b);
+  }
+  $("dayList").innerHTML = "";
+  const counts = {}; S.clips.forEach(c => counts[c.day] = (counts[c.day]||0)+1);
+  for (let i = 0; i < CONFIG.RETENTION_DAYS; i++){
+    const d = new Date(); d.setDate(d.getDate()-i); const k = dayKey(d);
+    const b = document.createElement("button");
+    b.className = "day" + (k === S.day ? " sel" : "") + (counts[k] ? "" : " empty");
+    b.innerHTML = `<span>${dayLabel(k)}</span><span class="c">${counts[k]||""}</span>`;
+    b.onclick = () => { S.day = k; $("side").classList.remove("open"); renderAll(); };
+    $("dayList").append(b);
+  }
+  document.querySelectorAll("#filters .chip").forEach(ch => ch.classList.toggle("on", ch.dataset.f === S.filter));
+}
+
+/* ===================================================================== RENDER: TIMELINE */
+function renderTimeline(){
+  const tl = $("timeline"), clips = visibleClips();
+  $("dayTitle").textContent = dayLabel(S.day);
+  const ppl = clips.filter(c=>c.trigger==="person").length;
+  $("daySub").textContent = `${clips.length} clip${clips.length===1?"":"s"}` + (ppl ? ` · ${ppl} with people` : "");
+  tl.innerHTML = "";
+  const [Y,M,D] = S.day.split("-").map(Number); const d0 = new Date(Y,M-1,D).getTime();
+  const pct = t => Math.min(100, Math.max(0, (t - d0) / 864e5 * 100));
+  for (const cam of S.cams.filter(c=>c.on)){
+    const row = document.createElement("div"); row.className = "tl-row";
+    row.innerHTML = `<div class="lab"></div><div class="tl-track"></div>`;
+    row.querySelector(".lab").textContent = cam.name;
+    const track = row.querySelector(".tl-track");
+    for (const c of clips.filter(c=>c.cam===cam.name)){
+      const e = document.createElement("div");
+      e.className = "tl-ev" + (S.cur && S.cur.id === c.id ? " cur" : "");
+      e.style.left = pct(c.start) + "%";
+      e.style.width = Math.max(0.25, pct(c.end) - pct(c.start)) + "%";
+      e.style.background = c.trigger === "person" ? "var(--person)" : cam.color;
+      e.onclick = ev => { ev.stopPropagation(); play(c); };
+      e.onmousemove = ev => showTip(ev, `${cam.name} · ${fmtShort(c.start)} · ${c.trigger}`);
+      e.onmouseleave = hideTip;
+      track.append(e);
+    }
+    // click empty space -> nearest clip after that time on this camera
+    track.onclick = ev => {
+      const r = track.getBoundingClientRect(); const t = d0 + (ev.clientX - r.left) / r.width * 864e5;
+      const cand = clips.filter(c => c.cam === cam.name).sort((a,b) => Math.abs(a.start-t) - Math.abs(b.start-t))[0];
+      if (cand) play(cand);
+    };
+    tl.append(row);
+  }
+  const ax = document.createElement("div"); ax.className = "tl-axis";
+  ax.innerHTML = `<div></div><div class="ticks">${[0,3,6,9,12,15,18,21,24].map(h =>
+    `<span style="left:${h/24*100}%">${h===0||h===24?"12a":h===12?"12p":h<12?h+"a":(h-12)+"p"}</span>`).join("")}</div>`;
+  tl.append(ax);
+  if (S.day === dayKey(new Date()) && S.cams.some(c=>c.on)){
+    const now = document.createElement("div"); now.className = "tl-now";
+    const w = tl.querySelector(".tl-track"); if (w){
+      requestAnimationFrame(() => {
+        const tr = w.getBoundingClientRect(), tb = tl.getBoundingClientRect();
+        now.style.left = (tr.left - tb.left + pct(Date.now())/100*tr.width) + "px";
+      });
+      tl.append(now);
+    }
+  }
+}
+function showTip(ev, text){ const t = $("tip"); t.textContent = text; t.classList.remove("hidden"); t.style.left = ev.clientX+12+"px"; t.style.top = ev.clientY+14+"px"; }
+function hideTip(){ $("tip").classList.add("hidden"); }
+
+/* ===================================================================== RENDER: GRID */
+const thumbObserver = new IntersectionObserver(entries => {
+  for (const en of entries) if (en.isIntersecting){ thumbObserver.unobserve(en.target); loadThumb(en.target); }
+}, {rootMargin: "200px"});
+async function loadThumb(el){
+  const c = S.clips.find(x => x.id === el.dataset.id); if (!c) return;
+  try{
+    let url = S.thumbs.get(c.id);
+    if (!url){
+      if (DEMO) url = demoThumb(c);
+      else if (c.thumb){ const r = await api("files/" + c.thumb + "?alt=media"); url = URL.createObjectURL(await r.blob()); }
+      if (url) S.thumbs.set(c.id, url);
+    }
+    if (url) el.style.backgroundImage = `url("${url}")`;
+  }catch(e){ /* thumbnail missing - leave blank */ }
+}
+function renderGrid(){
+  const g = $("grid"), clips = visibleClips().slice().reverse();
+  $("clipCount").textContent = clips.length ? "newest first" : "";
+  g.innerHTML = "";
+  if (!clips.length){ g.innerHTML = `<div class="empty-state" style="grid-column:1/-1">No clips for this day.</div>`; return; }
+  for (const c of clips){
+    const b = document.createElement("button");
+    b.className = "clip" + (S.cur && S.cur.id === c.id ? " cur" : "");
+    b.innerHTML = `<div class="th" data-id="${c.id}"><span class="dur">${fmtDur((c.end-c.start)/1000)}</span></div>
+      <div class="meta"><span class="dot" style="width:8px;height:8px;border-radius:2px;background:${camColor(c.cam)}"></span>
+      <b>${fmtShort(c.start)}</b><span class="cn"></span><span class="tag ${c.trigger}">${c.trigger}</span></div>`;
+    b.querySelector(".cn").textContent = c.cam;
+    b.onclick = () => play(c);
+    g.append(b);
+    thumbObserver.observe(b.querySelector(".th"));
+  }
+}
+function renderAll(){ renderSide(); renderTimeline(); renderGrid(); }
+
+/* ===================================================================== PLAYBACK */
+async function play(c, startAt = 0){
+  S.cur = c; S.loadingId = c.id;
+  if (c.day !== S.day){ S.day = c.day; renderSide(); }
+  renderTimeline(); renderGrid();
+  $("badge").innerHTML = `<span class="dot" style="width:9px;height:9px;border-radius:2px;background:${camColor(c.cam)}"></span><span></span><span class="tag ${c.trigger}">${c.trigger}</span>`;
+  $("badge").children[1].textContent = c.cam;
+  $("badge").classList.remove("hidden"); $("clock").classList.remove("hidden");
+  let url = S.blobs.get(c.id);
+  if (!url){
+    $("overlay").innerHTML = `<div>Loading ${fmtShort(c.start)} · ${c.cam}…</div><div class="bar"><div id="prog"></div></div>`;
+    $("overlay").classList.remove("hidden");
+    try{
+      url = await fetchMedia(c.id, p => { const pr = $("prog"); if (pr) pr.style.width = (p*100)+"%"; });
+    }catch(e){ $("overlay").innerHTML = `<div>Couldn't load this clip.</div>`; return; }
+    if (S.loadingId !== c.id){ return; } // user picked something else meanwhile
+    cacheBlob(c.id, url);
+  }
+  $("overlay").classList.add("hidden");
+  video.src = url; video.playbackRate = +$("speed").value;
+  video.currentTime = startAt;
+  video.play().catch(()=>{});
+  prefetchNext();
+}
+function cacheBlob(id, url){
+  S.blobs.set(id, url);
+  while (S.blobs.size > CONFIG.CACHE_CLIPS){
+    const [oldId, oldUrl] = S.blobs.entries().next().value;
+    if (S.cur && oldId === S.cur.id){ S.blobs.delete(oldId); S.blobs.set(oldId, oldUrl); continue; }
+    if (oldUrl.startsWith("blob:")) URL.revokeObjectURL(oldUrl);
+    S.blobs.delete(oldId);
+  }
+}
+async function prefetchNext(){
+  const n = neighbour(1); if (!n || S.blobs.has(n.id) || DEMO) return;
+  try{ cacheBlob(n.id, await fetchMedia(n.id)); }catch{}
+}
+function neighbour(dir){
+  const list = visibleClips(); if (!S.cur) return list[0];
+  const i = list.findIndex(c => c.id === S.cur.id);
+  if (i < 0) return list.find(c => dir > 0 ? c.start > S.cur.start : false) || list[list.length-1];
+  return list[i + dir];
+}
+function step(dir){ const n = neighbour(dir); if (n) play(n); else toast(dir > 0 ? "Last clip of the day" : "First clip of the day"); }
+function togglePlay(){ if (!video.src) { const l = visibleClips(); if (l.length) play(l[l.length-1]); return; } video.paused ? video.play() : video.pause(); }
+function seekBy(s){ if (video.duration) video.currentTime = Math.min(video.duration, Math.max(0, video.currentTime + s)); }
+function frame(dir){ video.pause(); seekBy(dir / 15); }  // Nest streams are ~15 fps
+function setSpeed(v){ $("speed").value = v; video.playbackRate = +v; store.set("speed", v); }
+function fullscreen(){
+  const p = $("player");
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (p.requestFullscreen) p.requestFullscreen();
+  else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen(); // iPhone
+}
+async function download(){
+  if (!S.cur) return;
+  const url = S.blobs.get(S.cur.id) || await fetchMedia(S.cur.id);
+  const a = document.createElement("a"); a.href = url;
+  a.download = `${S.cur.cam} ${S.cur.day} ${S.cur.name || fmtShort(S.cur.start).replace(":","-")+".mp4"}`;
+  a.click();
+}
+function askDelete(){
+  if (!S.cur) return;
+  const c = S.cur;
+  openModal(`<h3>Delete this clip?</h3><p>${c.cam}, ${dayLabel(c.day)} at ${fmtClock(c.start)}. It's removed from your Drive for good.</p>
+    <div class="row"><button class="btn" data-close>Cancel</button><button class="btn danger" id="confirmDel">Delete</button></div>`);
+  $("confirmDel").onclick = async () => {
+    closeModal();
+    try{
+      if (!DEMO){ await api("files/" + c.id, {method:"DELETE"}); if (c.thumb) await api("files/" + c.thumb, {method:"DELETE"}).catch(()=>{}); }
+      const next = neighbour(1) || neighbour(-1);
+      S.clips = S.clips.filter(x => x.id !== c.id);
+      S.cur = null; video.removeAttribute("src"); video.load();
+      toast("Clip deleted"); renderAll(); if (next && next.id !== c.id) play(next);
+    }catch(e){ toast("Couldn't delete: " + e.message); }
+  };
+}
+
+/* video events -> UI */
+video.addEventListener("timeupdate", () => {
+  const d = video.duration || 0, t = video.currentTime || 0;
+  $("time").textContent = fmtDur(t) + " / " + fmtDur(d);
+  if (!seeking){ $("seek").value = d ? t/d*1000 : 0; paintRange($("seek")); }
+  if (S.cur) $("clock").textContent = fmtClock(new Date(S.cur.start.getTime() + t*1000));
+});
+video.addEventListener("play", () => $("playIcon").innerHTML = '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>');
+video.addEventListener("pause", () => $("playIcon").innerHTML = '<path d="M8 5v14l11-7z"/>');
+video.addEventListener("ended", () => { if (S.autoplay){ const n = neighbour(1); if (n) play(n); } });
+video.addEventListener("volumechange", () => {
+  $("vol").value = video.muted ? 0 : video.volume*100; paintRange($("vol"));
+  $("volIcon").innerHTML = video.muted || video.volume === 0
+    ? '<path d="M16.5 12A4.5 4.5 0 0 0 14 8v2.2l2.4 2.4.1-.6zM19 12c0 .9-.2 1.8-.5 2.6l1.5 1.5A8.8 8.8 0 0 0 21 12c0-4.3-3-7.9-7-8.8v2.1c2.9.9 5 3.5 5 6.7zM4.3 3 3 4.3 7.7 9H3v6h4l5 5v-6.7l4.3 4.3c-.7.5-1.4.9-2.3 1.2v2.1a9 9 0 0 0 3.7-1.8l2 2 1.3-1.3-9-9L4.3 3zM12 4 9.9 6.1 12 8.2V4z"/>'
+    : '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4z"/>';
+  store.set("vol", video.volume); store.set("muted", video.muted);
+});
+let seeking = false;
+function paintRange(el){ el.style.setProperty("--p", (el.value - el.min) / (el.max - el.min) * 100 + "%"); }
+$("seek").addEventListener("input", e => { seeking = true; paintRange(e.target); if (video.duration) video.currentTime = e.target.value/1000*video.duration; });
+$("seek").addEventListener("change", () => seeking = false);
+$("vol").addEventListener("input", e => { video.muted = false; video.volume = e.target.value/100; });
+
+/* buttons */
+$("playBtn").onclick = togglePlay;
+$("prevBtn").onclick = () => step(-1);
+$("nextBtn").onclick = () => step(1);
+$("backBtn").onclick = () => seekBy(-10);
+$("fwdBtn").onclick = () => seekBy(10);
+$("frameBack").onclick = () => frame(-1);
+$("frameFwd").onclick = () => frame(1);
+$("speed").onchange = e => setSpeed(e.target.value);
+$("muteBtn").onclick = () => video.muted = !video.muted;
+$("autoBtn").onclick = () => { S.autoplay = !S.autoplay; $("autoBtn").classList.toggle("on", S.autoplay); store.set("auto", S.autoplay); toast("Auto-play next " + (S.autoplay ? "on" : "off")); };
+$("dlBtn").onclick = download;
+$("delBtn").onclick = askDelete;
+$("fsBtn").onclick = fullscreen;
+$("menuBtn").onclick = () => $("side").classList.toggle("open");
+$("helpBtn").onclick = showHelp;
+$("refreshBtn").onclick = () => refresh(true);
+document.querySelectorAll("#filters .chip").forEach(ch => ch.onclick = () => { S.filter = ch.dataset.f; renderAll(); });
+$("player").addEventListener("click", e => { if (e.target === video) togglePlay(); });
+$("player").addEventListener("dblclick", fullscreen);
+
+/* keyboard */
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" && e.target.type !== "range" || e.target.tagName === "SELECT" || e.metaKey || e.ctrlKey) return;
+  if (!$("modal").classList.contains("hidden")){ if (e.key === "Escape") closeModal(); return; }
+  const speeds = [...$("speed").options].map(o => o.value), si = speeds.indexOf($("speed").value);
+  const map = {
+    " ": togglePlay, k: togglePlay, j: () => seekBy(-10), l: () => seekBy(10),
+    ArrowLeft: () => seekBy(-5), ArrowRight: () => seekBy(5),
+    ",": () => frame(-1), ".": () => frame(1),
+    n: () => step(1), p: () => step(-1), ArrowDown: () => step(1), ArrowUp: () => step(-1),
+    "[": () => setSpeed(speeds[Math.max(0, si-1)]), "]": () => setSpeed(speeds[Math.min(speeds.length-1, si+1)]),
+    m: () => video.muted = !video.muted, f: fullscreen, a: () => $("autoBtn").click(),
+    d: download, Delete: askDelete, r: () => refresh(true), "?": showHelp,
+    Home: () => video.currentTime = 0, End: () => { if (video.duration) video.currentTime = video.duration - 0.1; },
+  };
+  const fn = map[e.key] || map[e.key.toLowerCase()];
+  if (fn){ e.preventDefault(); fn(); }
+});
+function showHelp(){
+  const k = [["Space / K","Play / pause"],["J / L","Back / forward 10 s"],["← / →","Back / forward 5 s"],
+    [", / .","Previous / next frame"],["P / N  (↑ / ↓)","Previous / next clip"],["[ / ]","Slower / faster"],
+    ["M","Mute"],["F or double-click","Full screen"],["A","Auto-play next clip"],["D","Download clip"],
+    ["Delete","Delete clip"],["R","Refresh list"],["Home / End","Start / end of clip"]];
+  openModal(`<h3>Keyboard shortcuts</h3><div class="keys">${k.map(([a,b]) => `<span>${a.split(" ").map(x => x.length<=6&&x!=="/"&&x!=="or"&&!x.startsWith("(")?`<kbd>${x}</kbd>`:x).join(" ")}</span><span style="color:var(--dim)">${b}</span>`).join("")}</div>
+    <div class="row"><button class="btn" data-close>Close</button></div>`);
+}
+function openModal(html){ $("modalBox").innerHTML = html; $("modal").classList.remove("hidden"); $("modalBox").querySelectorAll("[data-close]").forEach(b => b.onclick = closeModal); }
+function closeModal(){ $("modal").classList.add("hidden"); }
+$("modal").onclick = e => { if (e.target.id === "modal") closeModal(); };
+
+/* ===================================================================== START-UP */
+async function refresh(manual){
+  try{
+    S.clips = (DEMO ? demoClips() : await loadClipsFromDrive()).sort((a,b) => a.start - b.start);
+  }catch(e){ toast("Couldn't load clips: " + e.message); return; }
+  setupCams();
+  if (!S.day){
+    const today = dayKey(new Date());
+    S.day = today;
+  }
+  renderAll();
+  if (manual) toast(`Loaded ${S.clips.length} clips`);
+}
+function showApp(){
+  $("signin").classList.add("hidden");
+  $("side").classList.remove("hidden"); $("main").classList.remove("hidden");
+  $("refreshBtn").classList.remove("hidden");
+  S.autoplay = store.get("auto", true); $("autoBtn").classList.toggle("on", S.autoplay);
+  setSpeed(store.get("speed", "1"));
+  video.volume = store.get("vol", 1); video.muted = store.get("muted", false);
+  paintRange($("vol")); paintRange($("seek"));
+  refresh(false);
+}
+function initGoogle(){
+  S.tokenClient = google.accounts.oauth2.initTokenClient({client_id: CONFIG.CLIENT_ID, scope: SCOPE, callback: () => {}});
+  $("signInBtn").onclick = async () => {
+    try{ await getToken("consent"); }catch(e){ toast("Sign-in cancelled"); return; }
+    $("who").textContent = "Signed in"; $("signOutBtn").classList.remove("hidden");
+    showApp();
+  };
+  $("signOutBtn").onclick = () => { google.accounts.oauth2.revoke(S.token, () => location.reload()); };
+}
+
+if (DEMO){
+  $("demoTag").classList.remove("hidden");
+  showApp();
+} else if (!CONFIG.CLIENT_ID){
+  $("signInBtn").onclick = () => toast("Add your CLIENT_ID at the top of the script first (README step 9)");
+} else {
+  const s = document.createElement("script");
+  s.src = "https://accounts.google.com/gsi/client"; s.async = true; s.onload = initGoogle;
+  s.onerror = () => toast("Couldn't reach Google sign-in");
+  document.head.append(s);
+}
+</script>
+</body>
+</html>
