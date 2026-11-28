@@ -561,6 +561,16 @@ class Drive:
                        headers={"Content-Type": mime, "Content-Length": str(size)})
         return res["id"]
 
+    def load_settings(self):
+        """Viewer settings (friendly camera names) saved by the viewer in Drive."""
+        found = self._q("appProperties has { key='nestrec' and value='settings' } and trashed = false",
+                        "files(id)")
+        if not found:
+            return {}
+        _, content = http("GET", f"{DRIVE_API}/files/{found[0]['id']}?alt=media",
+                          self.auth.token(), raw=True)
+        return json.loads(content or b"{}")
+
     def delete(self, file_id):
         try:
             http("DELETE", f"{DRIVE_API}/files/{file_id}", self.auth.token())
@@ -629,6 +639,7 @@ class Notifier:
         self.alert_on = set(cfg.get("alert_on") or ["person"])
         self.cooldown = int(cfg.get("alert_cooldown_seconds") or 300)
         self.viewer = (cfg.get("viewer_url") or "").strip()
+        self.names = {}          # friendly names set in the viewer
         self.last = {}
 
     def event(self, camera, kind, zones=()):
@@ -640,7 +651,7 @@ class Notifier:
         self.last[camera] = now
         where = f" ({', '.join(zones)})" if zones else ""
         label = {"person": "Person", "motion": "Motion", "chime": "Doorbell"}.get(kind, kind)
-        msg = f"{label} at {camera}{where} - {time.strftime('%-I:%M %p')}"
+        msg = f"{label} at {self.names.get(camera, camera)}{where} - {time.strftime('%-I:%M %p')}"
         threading.Thread(target=self._send, args=(camera, msg), daemon=True).start()
 
     def _send(self, camera, msg):
@@ -747,6 +758,7 @@ def run(cfg):
     log.info("nestrec running: %d camera(s), %ss after motion, keep %s days",
              len(recorders), cfg["post_motion_seconds"], cfg["retention_days"])
     last_cleanup = 0
+    last_names = 0
     while not stop.is_set():
         go2rtc.ensure()
         for r in recorders.values():
@@ -757,6 +769,9 @@ def run(cfg):
         if time.time() - last_cleanup > 3600:
             last_cleanup = time.time()
             threading.Thread(target=lambda: _safe(cleanup, cfg, drive), daemon=True).start()
+        if time.time() - last_names > 300:       # pick up renamed cameras within 5 minutes
+            last_names = time.time()
+            threading.Thread(target=lambda: _safe(refresh_names, drive, notifier), daemon=True).start()
         stop.wait(1)
 
     log.info("stopping...")
@@ -767,6 +782,10 @@ def run(cfg):
     deadline = time.time() + 20
     while not upload_q.empty() and time.time() < deadline:
         time.sleep(1)
+
+
+def refresh_names(drive, notifier):
+    notifier.names = (drive.load_settings() or {}).get("names", {})
 
 
 def _safe(fn, *a):

@@ -6,6 +6,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Camera Archive</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#16191e">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <style>
 /* ===================================================================== THEME
    Tweak these to restyle the whole app. */
@@ -41,6 +45,14 @@ aside{border-right:1px solid var(--line);background:var(--panel);overflow:auto;p
 aside h3{margin:14px 8px 6px;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--faint);font-weight:600}
 .cam{display:flex;align-items:center;gap:10px;width:100%;padding:8px;border-radius:8px;text-align:left}
 .cam:hover{background:var(--panel2)}
+.camrow{display:flex;align-items:center}
+.camrow .cam{flex:1;min-width:0}
+.camrow .cam .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.camedit{width:34px;height:34px;border-radius:8px;color:var(--faint);flex:none;font-size:15px}
+.camedit:hover{background:var(--panel2);color:var(--text)}
+@media (hover:hover){.camedit{opacity:0}.camrow:hover .camedit,.camedit:focus-visible{opacity:1}}
+.modal input[type=text]{width:100%;font:inherit;font-size:16px;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0 0 16px}
+.modal .fine{font-size:12px;color:var(--faint);margin:-8px 0 16px}
 .cam .dot{width:10px;height:10px;border-radius:3px;flex:none}
 .cam.off{opacity:.4}
 .cam .n{flex:1}
@@ -193,7 +205,9 @@ kbd{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);
     <button class="btn live-btn hidden" id="liveBtn" title="Watch a camera live (V)"><i></i>Live</button>
     <button class="btn hidden" id="gridBtn" title="Show all cameras side by side (G)">All cameras</button>
     <button class="btn hidden" id="refreshBtn" title="Reload clip list (R)">Refresh</button>
+    <button class="btn hidden" id="installBtn" title="Install as an app on this device">Install app</button>
     <button class="btn" id="helpBtn" title="Keyboard shortcuts (?)">?</button>
+    <button class="btn hidden" id="reconnectBtn" title="Your 1-hour sign-in ran out">⟳ Reconnect</button>
     <button class="btn hidden" id="signOutBtn">Sign out</button>
   </header>
 
@@ -202,6 +216,7 @@ kbd{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);
       <h1>Your camera footage</h1>
       <p>Sign in with the Google account where your recordings are saved. Clips stay in your Drive. This page only reads them.</p>
       <button class="btn primary" id="signInBtn">Sign in with Google</button>
+      <p id="signinNote" style="margin-top:14px;font-size:12px;color:var(--faint)"></p>
       <p style="margin-top:18px;font-size:12px"><a href="?demo" style="color:var(--dim)">View with demo data</a></p>
     </div>
   </section>
@@ -298,7 +313,7 @@ const DEMO = new URLSearchParams(location.search).has("demo") || !CONFIG.CLIENT_
 
 /* ===================================================================== STATE */
 const S = {
-  token: null, tokenClient: null,
+  token: null, tokenExp: 0, tokenClient: null, names: {},
   clips: [],              // all clips, sorted by start time
   cams: [],               // [{name,color,on}]
   day: null,              // 'YYYY-MM-DD'
@@ -338,21 +353,56 @@ function visibleClips(){
 }
 
 /* ===================================================================== GOOGLE DRIVE */
-async function api(path, opts = {}, retry = true){
+async function api(path, opts = {}){
+  if (!DEMO && (!S.token || Date.now() > S.tokenExp)) { needReconnect(); throw new Error("Drive error 401"); }
   const r = await fetch(path.startsWith("http") ? path : "https://www.googleapis.com/drive/v3/" + path,
     {...opts, headers: {...(opts.headers||{}), Authorization: "Bearer " + S.token}});
-  if (r.status === 401 && retry){ await getToken(""); return api(path, opts, false); }
+  if (r.status === 401){ needReconnect(); }
   if (!r.ok) throw new Error("Drive error " + r.status);
   return r;
 }
+/* Sign-in. Google's browser sign-in gives a 1-hour pass and no long-term one, so:
+   - one combined permission request (Drive + cameras) - the unverified-app warning only
+     appears the very first time you approve;
+   - the pass is remembered on this device, so reloading or reopening within the hour
+     needs no sign-in at all;
+   - after that, "Continue" is one tap with no questions (prompt:"" + your email as a hint). */
+const ALL_SCOPES = SCOPE + " " + SDM_SCOPE;
 function getToken(prompt){
   return new Promise((resolve, reject) => {
     S.tokenClient.callback = resp => {
       if (resp.error) return reject(resp);
-      S.token = resp.access_token; resolve();
+      setToken(resp.access_token, resp.expires_in,
+               google.accounts.oauth2.hasGrantedAllScopes(resp, SDM_SCOPE));
+      resolve();
     };
-    S.tokenClient.requestAccessToken({prompt});
+    S.tokenClient.requestAccessToken({prompt, login_hint: store.get("email", "") || undefined});
   });
+}
+function setToken(token, expiresIn, cameras){
+  S.token = token; S.tokenExp = Date.now() + (expiresIn - 120) * 1000;
+  if (cameras){ S.live.sdm = token; S.live.sdmExp = S.tokenExp; }
+  store.set("auth", {t: token, exp: S.tokenExp, cam: !!cameras});
+  clearTimeout(S.expTimer);
+  S.expTimer = setTimeout(needReconnect, Math.max(0, S.tokenExp - Date.now()));
+  $("reconnectBtn").classList.add("hidden");
+}
+function needReconnect(){
+  if (DEMO) return;
+  $("reconnectBtn").classList.remove("hidden");
+  if (!S.reconnectShown){ S.reconnectShown = true;
+    openModal(`<h3>Still there?</h3><p>Google signs you out of the viewer every hour. One tap to carry on, no questions asked.</p>
+      <div class="row"><button class="btn" data-close>Later</button><button class="btn primary" id="reconnectGo">Continue</button></div>`);
+    $("reconnectGo").onclick = () => { closeModal(); reconnect(); };
+  }
+}
+async function reconnect(){
+  try{ await getToken(""); S.reconnectShown = false; refresh(false); }
+  catch{ toast("Sign-in cancelled"); }
+}
+async function rememberEmail(){
+  try{ const j = await (await api("about?fields=user(emailAddress,displayName)")).json();
+       store.set("email", j.user.emailAddress); $("who").textContent = j.user.displayName || j.user.emailAddress; }catch{}
 }
 async function loadClipsFromDrive(){
   const q = "appProperties has { key='nestrec' and value='clip' } and trashed = false";
@@ -428,10 +478,14 @@ function renderSide(){
     const b = document.createElement("button");
     b.className = "cam" + (cam.on ? "" : " off");
     b.innerHTML = `<span class="dot" style="background:${cam.color}"></span><span class="n"></span><span class="c">${dayClips.filter(c=>c.cam===cam.name).length}</span>`;
-    b.querySelector(".n").textContent = cam.name;
+    b.querySelector(".n").textContent = disp(cam.name);
     b.title = "Show/hide this camera";
     b.onclick = () => { cam.on = !cam.on; store.set("camsOff", S.cams.filter(c=>!c.on).map(c=>c.name)); renderAll(); };
-    $("camList").append(b);
+    const row = document.createElement("div"); row.className = "camrow";
+    const ed = document.createElement("button"); ed.className = "camedit"; ed.textContent = "✎";
+    ed.title = "Rename " + disp(cam.name); ed.setAttribute("aria-label", ed.title);
+    ed.onclick = () => askRename(cam.name);
+    row.append(b, ed); $("camList").append(row);
   }
   $("dayList").innerHTML = "";
   const counts = {}; S.clips.forEach(c => counts[c.day] = (counts[c.day]||0)+1);
@@ -463,7 +517,7 @@ function renderTimeline(){
   for (const cam of S.cams.filter(c=>c.on)){
     const row = document.createElement("div"); row.className = "tl-row";
     row.innerHTML = `<div class="lab"></div><div class="tl-track"></div>`;
-    row.querySelector(".lab").textContent = cam.name;
+    row.querySelector(".lab").textContent = disp(cam.name);
     const track = row.querySelector(".tl-track");
     for (const c of clips.filter(c=>c.cam===cam.name)){
       const e = document.createElement("div");
@@ -472,7 +526,7 @@ function renderTimeline(){
       e.style.width = Math.max(0.25, pct(c.end) - pct(c.start)) + "%";
       e.style.background = c.trigger === "person" ? "var(--person)" : cam.color;
       e.onclick = ev => { ev.stopPropagation(); play(c); };
-      e.onmousemove = ev => showTip(ev, `${cam.name} · ${fmtShort(c.start)} · ${c.trigger}`);
+      e.onmousemove = ev => showTip(ev, `${disp(cam.name)} · ${fmtShort(c.start)} · ${c.trigger}`);
       e.onmouseleave = hideTip;
       track.append(e);
     }
@@ -529,7 +583,7 @@ function renderGrid(){
     b.innerHTML = `<div class="th" data-id="${c.id}"><span class="dur">${fmtDur((c.end-c.start)/1000)}</span></div>
       <div class="meta"><span class="dot" style="width:8px;height:8px;border-radius:2px;background:${camColor(c.cam)}"></span>
       <b>${S.filter === "kept" ? dayLabel(c.day) + " " : ""}${fmtShort(c.start)}</b><span class="cn"></span>${c.keep ? '<span class="kept-star" title="Kept">★</span>' : ""}<span class="tag ${c.trigger}">${c.trigger}</span></div>`;
-    b.querySelector(".cn").textContent = c.cam + (c.zones ? " · " + c.zones.replace(/,/g, ", ") : "");
+    b.querySelector(".cn").textContent = disp(c.cam) + (c.zones ? " · " + c.zones.replace(/,/g, ", ") : "");
     b.onclick = () => play(c);
     g.append(b);
     thumbObserver.observe(b.querySelector(".th"));
@@ -544,7 +598,7 @@ async function play(c, startAt = 0){
   if (c.day !== S.day){ S.day = c.day; renderSide(); }
   renderTimeline(); renderGrid();
   $("badge").innerHTML = `<span class="dot" style="width:9px;height:9px;border-radius:2px;background:${camColor(c.cam)}"></span><span></span><span class="tag ${c.trigger}">${c.trigger}</span>`;
-  $("badge").children[1].textContent = c.cam;
+  $("badge").children[1].textContent = disp(c.cam);
   $("badge").classList.remove("hidden"); $("clock").classList.remove("hidden");
   let url = S.blobs.get(c.id);
   if (!url){
@@ -696,6 +750,57 @@ function openModal(html){ $("modalBox").innerHTML = html; $("modal").classList.r
 function closeModal(){ $("modal").classList.add("hidden"); }
 $("modal").onclick = e => { if (e.target.id === "modal") closeModal(); };
 
+/* ===================================================================== CAMERA NAMES
+   Friendly names live in "Nest Recordings/viewer-settings.json" in Drive, so every
+   device (and anyone the folder is shared with) sees the same names. The original
+   camera name stays on the clips and folders. */
+const disp = n => (S.names && S.names[n]) || n;
+let settingsId = null;
+async function loadSettings(){
+  if (DEMO){ S.names = store.get("demoNames", {}); return; }
+  try{
+    const f = await q1("appProperties has { key='nestrec' and value='settings' } and trashed = false");
+    if (!f) return;
+    settingsId = f.id;
+    const j = await (await api("files/" + f.id + "?alt=media")).json();
+    S.names = j.names || {};
+  }catch{}
+}
+async function saveSettings(){
+  const body = JSON.stringify({names: S.names}, null, 2);
+  if (DEMO){ store.set("demoNames", S.names); return; }
+  if (!settingsId){
+    const root = await q1("appProperties has { key='nestrec' and value='root' } and trashed = false");
+    if (!root) throw new Error("recordings folder not found");
+    const r = await api("files?fields=id", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({name:"viewer-settings.json", mimeType:"application/json", parents:[root.id], appProperties:{nestrec:"settings"}})});
+    settingsId = (await r.json()).id;
+  }
+  await api("https://www.googleapis.com/upload/drive/v3/files/" + settingsId + "?uploadType=media",
+    {method:"PATCH", headers:{"Content-Type":"application/json"}, body});
+}
+function askRename(orig){
+  openModal(`<h3>Rename camera</h3><p class="fine" style="margin:0 0 10px">Shown everywhere in the viewer and in phone alerts.</p>
+    <input type="text" id="renameInput" maxlength="40" autocomplete="off">
+    <p class="fine">Original name: <span id="renameOrig"></span></p>
+    <div class="row"><button class="btn" id="renameReset">Use original</button><span style="flex:1"></span>
+    <button class="btn" data-close>Cancel</button><button class="btn primary" id="renameSave">Save</button></div>`);
+  const inp = $("renameInput"); inp.value = disp(orig); $("renameOrig").textContent = orig;
+  setTimeout(() => { inp.focus(); inp.select(); }, 30);
+  const save = async (name) => {
+    const old = S.names[orig];
+    name = (name || "").trim();
+    if (!name || name === orig) delete S.names[orig]; else S.names[orig] = name;
+    try{ await saveSettings(); closeModal(); renderAll(); if (S.cur) $("badge").children[1].textContent = disp(S.cur.cam);
+         if (S.live.on) renderLiveBar(); toast("Saved"); }
+    catch(e){ if (old === undefined) delete S.names[orig]; else S.names[orig] = old;
+              toast(/403|404/.test(e.message) ? "Only the account that owns the recordings can rename cameras" : "Couldn't save: " + e.message); }
+  };
+  $("renameSave").onclick = () => save(inp.value);
+  $("renameReset").onclick = () => save("");
+  inp.onkeydown = e => { if (e.key === "Enter") save(inp.value); };
+}
+
 /* ===================================================================== KEEP */
 let keptFolderId = null;
 async function q1(q){
@@ -785,7 +890,7 @@ async function buildCamGrid(c){
   for (const cam of cams){
     const cell = document.createElement("div"); cell.className = "cell";
     cell.innerHTML = `<div class="badge"><span class="dot" style="width:8px;height:8px;border-radius:2px;background:${cam.color}"></span><span></span></div>`;
-    cell.querySelector(".badge span:last-child").textContent = cam.name;
+    cell.querySelector(".badge span:last-child").textContent = disp(cam.name);
     g.append(cell);
     if (cam.name === c.cam){ cell.classList.add("master"); cell.prepend(video); continue; }
     const o = S.clips.filter(x => x.cam === cam.name && x.start < c.end && x.end > c.start)
@@ -820,14 +925,12 @@ function syncFollowers(){
 /* ===================================================================== LIVE VIEW */
 S.live = {on:false, dev:null, pc:null, session:null, timer:null, devices:null, sdm:null, sdmExp:0};
 const liveVideo = $("liveVideo");
-function getSdmToken(interactive){
-  if (S.live.sdm && Date.now() < S.live.sdmExp) return Promise.resolve(S.live.sdm);
-  if (!interactive) return Promise.reject(new Error("needs-click"));
-  return new Promise((resolve, reject) => {
-    const tc = google.accounts.oauth2.initTokenClient({client_id: CONFIG.CLIENT_ID, scope: SDM_SCOPE,
-      callback: r => { if (r.error) return reject(new Error(r.error)); S.live.sdm = r.access_token; S.live.sdmExp = Date.now() + (r.expires_in - 120) * 1000; resolve(r.access_token); }});
-    tc.requestAccessToken({prompt: ""});
-  });
+async function getSdmToken(interactive){
+  if (S.live.sdm && Date.now() < S.live.sdmExp) return S.live.sdm;
+  if (!interactive) throw new Error("needs-click");
+  await getToken("");            // same single sign-in covers the cameras
+  if (!S.live.sdm) throw new Error("camera permission not granted");
+  return S.live.sdm;
 }
 async function sdm(path, body){
   const base = "https://smartdevicemanagement.googleapis.com/v1/";
@@ -841,7 +944,7 @@ function liveMsg(html){ $("liveMsg").innerHTML = html; $("liveMsg").style.displa
 function renderLiveBar(){
   const bar = $("liveBar"); bar.innerHTML = "";
   for (const d of (S.live.devices || [])){
-    const b = document.createElement("button"); b.textContent = d.label;
+    const b = document.createElement("button"); b.textContent = disp(d.label);
     b.classList.toggle("on", S.live.dev && S.live.dev.name === d.name);
     b.onclick = () => startLive(d); bar.append(b);
   }
@@ -883,7 +986,7 @@ async function stopSession(){
 }
 async function startLive(dev){
   await stopSession();
-  S.live.dev = dev; renderLiveBar(); $("liveName").textContent = dev.label + " · live";
+  S.live.dev = dev; renderLiveBar(); $("liveName").textContent = disp(dev.label) + " · live";
   liveMsg("<div>Waking up " + dev.label.replace(/</g,"&lt;") + "…<br><span style='font-size:12px'>Battery cameras take a few seconds</span></div>");
   liveVideo.srcObject = null;
   const pc = new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
@@ -919,6 +1022,7 @@ async function refresh(manual){
   try{
     S.clips = (DEMO ? demoClips() : await loadClipsFromDrive()).sort((a,b) => a.start - b.start);
   }catch(e){ toast("Couldn't load clips: " + e.message); return; }
+  await loadSettings();
   setupCams();
   if (!S.day){
     const today = dayKey(new Date());
@@ -942,15 +1046,39 @@ function showApp(){
     if (want) openLive(want);   // opened from a phone alert
   });
 }
-function initGoogle(){
-  S.tokenClient = google.accounts.oauth2.initTokenClient({client_id: CONFIG.CLIENT_ID, scope: SCOPE, callback: () => {}});
-  $("signInBtn").onclick = async () => {
-    try{ await getToken("consent"); }catch(e){ toast("Sign-in cancelled"); return; }
-    $("who").textContent = "Signed in"; $("signOutBtn").classList.remove("hidden");
-    showApp();
-  };
-  $("signOutBtn").onclick = () => { google.accounts.oauth2.revoke(S.token, () => location.reload()); };
+function signedIn(){
+  $("signOutBtn").classList.remove("hidden");
+  rememberEmail();
+  showApp();
 }
+function initGoogle(){
+  S.tokenClient = google.accounts.oauth2.initTokenClient({client_id: CONFIG.CLIENT_ID, scope: ALL_SCOPES,
+    include_granted_scopes: true, callback: () => {}});
+  const email = store.get("email", "");
+  if (email){ $("signInBtn").textContent = "Continue as " + email; $("signinNote").textContent = "Not you? Sign out from the top bar after signing in."; }
+  $("signInBtn").onclick = async () => {
+    try{ await getToken(""); }catch(e){ toast("Sign-in cancelled"); return; }
+    signedIn();
+  };
+  $("reconnectBtn").onclick = reconnect;
+  $("signOutBtn").onclick = () => {
+    store.set("auth", null); store.set("email", "");
+    google.accounts.oauth2.revoke(S.token, () => location.reload());
+  };
+  // Still have a valid pass from earlier on this device? Go straight in.
+  const a = store.get("auth", null);
+  if (a && a.t && Date.now() < a.exp){
+    S.tokenClient.callback = () => {};
+    setToken(a.t, (a.exp - Date.now()) / 1000 + 120, a.cam);
+    signedIn();
+  }
+}
+
+// Installable app (Android: Chrome menu > Install app; iPhone/iPad: Share > Add to Home Screen)
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(()=>{});
+let installPrompt = null;
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installPrompt = e; $("installBtn").classList.remove("hidden"); });
+$("installBtn").onclick = async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; $("installBtn").classList.add("hidden"); };
 
 if (DEMO){
   $("demoTag").classList.remove("hidden");
