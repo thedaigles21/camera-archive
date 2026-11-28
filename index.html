@@ -556,7 +556,7 @@ const DEMO_CAMS = ["0 Front Yard camera","3 Side Yard camera","4 Backyard camera
 function demoPlaces(){ return DEMO_CAMS.map((c, i) => ({id:"p" + (i+1), name: defaultPlaceName(c), alerts:{mode:"always"}, sound:true})); }
 function demoState(){
   const ago = h => new Date(Date.now() - h * 36e5).toISOString();
-  return {cameras:{"0 Front Yard camera":{status:"off", place:null, since:ago(30), how:"auto"},
+  return {devices:DEMO_CAMS, cameras:{"0 Front Yard camera":{status:"off", place:null, since:ago(30), how:"auto"},
       "3 Side Yard camera":{status:"mounted", place:"p2", since:ago(200), how:"auto"},
       "4 Backyard camera":{status:"mounted", place:"p3", since:ago(200), how:"auto"},
       "5 Back Side Of House":{status:"mounted", place:"p1", since:ago(3), how:"auto"}},
@@ -1529,7 +1529,8 @@ async function refresh(){
   try{ await Promise.all([loadSettings(), loadState()]); S.clips = (await loadClips()).sort((a, b) => a.start - b.start); }
   catch(e){ toast("Couldn't load recordings: " + e.message); return; }
   S.mine = DEMO || S.clips.length === 0 || S.clips.some(c => c.mine);
-  const names = [...new Set(S.clips.map(c => c.cam))].sort();
+  // every camera the recorder knows about, even ones that haven't recorded anything yet
+  const names = [...new Set([...(S.state.devices || []), ...Object.keys(S.state.cameras || {}), ...S.clips.map(c => c.cam)])].sort();
   S.cams = names.map((name, i) => ({name, color: CONFIG.CAMERA_COLORS[i % CONFIG.CAMERA_COLORS.length]}));
   rerender();
 }

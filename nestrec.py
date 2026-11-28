@@ -649,7 +649,7 @@ class Places:
         self.HI = float(cfg.get("place_match_hi", self.HI))
         self.LO = float(cfg.get("place_match_lo", self.LO))
         self.settings = {}
-        self.state = {"cameras": {}, "refs": {}, "moves": []}
+        self.state = {"cameras": {}, "refs": {}, "moves": [], "devices": []}
         self.state_id = None
         self.fps = {}            # ref file id -> fingerprint
         self.dirty = False
@@ -689,6 +689,10 @@ class Places:
             for refs in self.state["refs"].values():
                 for r in refs:
                     self._fp_for(r["id"])
+            devs = sorted(self.cfg["cameras"].values())
+            if self.state.get("devices") != devs:          # so the app lists every camera
+                self.state["devices"] = devs
+                self.dirty = True
             for c in self.state["cameras"].values():
                 if c.get("status") == "off" and c.get("how") == "replaced":
                     c.update(status="unknown", place=None)
