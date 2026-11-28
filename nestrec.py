@@ -689,6 +689,10 @@ class Places:
             for refs in self.state["refs"].values():
                 for r in refs:
                     self._fp_for(r["id"])
+            for c in self.state["cameras"].values():
+                if c.get("status") == "off" and c.get("how") == "replaced":
+                    c.update(status="unknown", place=None)
+                    self.dirty = True
         self.save()
 
     def save(self, force=False):
@@ -744,6 +748,10 @@ class Places:
         pid = max(scores, key=scores.get)
         return pid, scores[pid], scores
 
+    def fully_taught(self):
+        return all(any(not r.get("night") for r in self.state["refs"].get(p["id"]) or [])
+                   for p in self.places())
+
     def has_refs_like(self, pid, night):
         return any(r.get("night") == night for r in self.state["refs"].get(pid) or [])
 
@@ -781,6 +789,8 @@ class Places:
             if score >= self.LO:
                 return "ok"                         # unsure - keep what we had
             # doesn't look like any place we know
+            if not self.fully_taught():
+                return "ok"                         # maybe it's at a place with no pictures yet
             if stage == "clip":
                 return "ok"                         # only the live check can pause a camera
             if cur and fp["night"] and not self.has_refs_like(cur, True):
@@ -834,7 +844,7 @@ class Places:
             # whichever camera was here before has been swapped out
             for other, oc in self.state["cameras"].items():
                 if other != camera and oc.get("place") == pid and oc.get("status") == "mounted":
-                    oc.update(status="off", since=_now_iso(), how="replaced")
+                    oc.update(status="unknown", place=None, since=_now_iso(), how="replaced")
         self.state["moves"].append({"camera": camera, "from": before, "to": pid, "status": status,
                                     "how": how, "at": _now_iso()})
         self.dirty = True

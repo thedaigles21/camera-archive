@@ -420,7 +420,7 @@ function placePaused(p){ return !!p && (p.paused || (p.pauseUntil && new Date(p.
 function camWhere(cam){ const i = camInfo(cam);
   if (i.status === "off") return "Taken down";
   if (i.status === "mounted" && i.place) return "At " + plName(i.place);
-  return hasPlaces() ? "Not recognised yet" : ""; }
+  return hasPlaces() ? "Place not known yet" : ""; }
 const camColor = n => (S.cams.find(c => c.name === n) || {}).color || "#888";
 function toast(msg, ms = 2600){ document.querySelectorAll(".toast").forEach(t => t.remove());
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.append(t); setTimeout(() => t.remove(), ms); }
@@ -566,7 +566,7 @@ function demoState(){
 function demoJob(kind, body){
   const st = S.state;
   if (kind === "mount"){ const c = st.cameras[body.camera] = st.cameras[body.camera] || {};
-    Object.values(st.cameras).forEach(o => { if (body.place && o.place === body.place && o.status === "mounted") o.status = "off"; });
+    Object.values(st.cameras).forEach(o => { if (body.place && o.place === body.place && o.status === "mounted"){ o.status = "unknown"; o.place = null; } });
     Object.assign(c, {status: body.place ? "mounted" : "off", place: body.place || null, how:"manual", since:new Date().toISOString()}); }
   if (kind === "addrefs") (st.refs[body.place] = st.refs[body.place] || []).push(...body.thumbs.map(t => ({id:"dref-" + t, night:false})));
   if (kind === "dropref") st.refs[body.place] = (st.refs[body.place] || []).filter(r => r.id !== body.ref);
@@ -666,7 +666,7 @@ function renderPlaces(v){
   const recent = S.clips.slice(-6).reverse();
   v.innerHTML = banner + `<div class="tiles">${tiles}</div>
     ${down.length ? `<div class="downrow">${ic("battery",20)}<span><b>Taken down:</b> ${down.map(c => esc(disp(c))).join(", ")}</span></div>` : ""}
-    ${unseen.length && Object.keys(S.state.refs || {}).some(k => (S.state.refs[k] || []).length) ? `<div class="downrow">${ic("hist",20)}<span>Waiting to recognise: ${unseen.map(c => esc(disp(c))).join(", ")} (next motion)</span></div>` : ""}
+    ${unseen.length ? `<div class="downrow">${ic("hist",20)}<span>Place not known yet: ${unseen.map(c => esc(disp(c))).join(", ")}. Recording normally. Tap below to set it, or it's worked out on its next motion.</span></div>` : ""}
     <button class="pill tonal" id="mountBtn" style="margin-top:12px;width:100%;height:44px;justify-content:center">${ic("pin",20)} I just mounted a camera</button>
     ${needsTeaching() ? `<button class="card sumcard" id="teachCard" style="margin-top:12px">${ic("cam")}<div style="flex:1"><div style="font-weight:600">Teach your places</div>
       <div class="sub">Pick a few pictures of each place so cameras are recognised wherever you put them.</div></div></button>` : ""}
@@ -874,7 +874,7 @@ function mountSheet(cam, place){
     if (!c || !pl) return toast("Pick the camera and where it is");
     const place = pl === "off" ? null : pl;
     try{ await job("mount", {camera:c, place});
-      if (!DEMO){ Object.values(S.state.cameras).forEach(o => { if (place && o.place === place && o.status === "mounted") o.status = "off"; });
+      if (!DEMO){ Object.values(S.state.cameras).forEach(o => { if (place && o.place === place && o.status === "mounted"){ o.status = "unknown"; o.place = null; } });
         S.state.cameras[c] = {...camInfo(c), status: place ? "mounted" : "off", place, how:"manual", since:new Date().toISOString()}; }
       closeSheet(); toast(place ? `${disp(c)} is at ${plName(place)}` : `${disp(c)} marked as taken down`); rerender();
     }catch(e){ toast("Couldn't save: " + e.message); }
