@@ -571,6 +571,38 @@ class Drive:
                           self.auth.token(), raw=True)
         return json.loads(content or b"{}")
 
+    def settings_file(self):
+        found = self._q("appProperties has { key='nestrec' and value='settings' } and trashed = false",
+                        "files(id)")
+        return found[0]["id"] if found else None
+
+    def read_json(self, file_id):
+        _, content = http("GET", f"{DRIVE_API}/files/{file_id}?alt=media", self.auth.token(), raw=True)
+        return json.loads(content or b"{}")
+
+    def write_json(self, file_id, data):
+        http("PATCH", f"{DRIVE_UPLOAD}/files/{file_id}?uploadType=media", self.auth.token(),
+             json.dumps(data, indent=2).encode(), headers={"Content-Type": "application/json"})
+
+    def set_props(self, file_id, props, description=None):
+        body = {"appProperties": props}
+        if description is not None:
+            body["description"] = description
+        http("PATCH", f"{DRIVE_API}/files/{file_id}?fields=id", self.auth.token(), body)
+
+    def download(self, file_id, path):
+        req = urllib.request.Request(f"{DRIVE_API}/files/{file_id}?alt=media",
+                                     headers={"Authorization": "Bearer " + self.auth.token()})
+        with urllib.request.urlopen(req, timeout=300) as r, open(path, "wb") as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+
+    def delete_permission(self, file_id, perm_id):
+        try:
+            http("DELETE", f"{DRIVE_API}/files/{file_id}/permissions/{perm_id}", self.auth.token())
+        except HttpError as e:
+            if e.status != 404:
+                raise
+
     def delete(self, file_id):
         try:
             http("DELETE", f"{DRIVE_API}/files/{file_id}", self.auth.token())
@@ -749,6 +781,7 @@ def run(cfg):
 
     EventListener(cfg, nest_auth, on_event, stop).start()
     Uploader(cfg, drive, upload_q, stop).start()
+    threading.Thread(target=jobs_loop, args=(cfg, drive, stop), daemon=True, name="jobs").start()
 
     def handle_sig(*_):
         stop.set()
@@ -782,6 +815,119 @@ def run(cfg):
     deadline = time.time() + 20
     while not upload_q.empty() and time.time() < deadline:
         time.sleep(1)
+
+
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+
+def make_evidence_copy(cfg, drive, job):
+    """Trim a clip, stamp camera name + real date/time on every frame, fingerprint it."""
+    import hashlib
+    work = os.path.join(cfg["work_dir"], "export")
+    os.makedirs(work, exist_ok=True)
+    src, out = os.path.join(work, "in.mp4"), os.path.join(work, "out.mp4")
+    drive.download(job["clip"], src)
+    start = dt.datetime.fromisoformat(job["start"].replace("Z", "+00:00"))
+    t0, t1 = max(0, float(job.get("from", 0))), float(job.get("to", 0) or 0)
+    epoch = int(start.timestamp() + t0)
+    label = re.sub(r"[^\w .,()-]", " ", job.get("label") or "Camera").strip()[:40]
+    text = label + "   %{pts\\:localtime\\:" + str(epoch) + "}"
+    font = f"fontfile={FONT}:" if os.path.exists(FONT) else ""
+    vf = (f"drawtext={font}text='{text}':x=12:y=h-th-12:fontsize=h/22:fontcolor=white:"
+          f"box=1:boxcolor=black@0.55:boxborderw=6")
+    cmd = ["nice", "-n", "10", cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y",
+           "-ss", str(t0), "-i", src]
+    if t1 > t0:
+        cmd += ["-t", str(t1 - t0)]
+    cmd += ["-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", out]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.exists(out):
+        raise RuntimeError("ffmpeg failed: " + r.stderr[-300:])
+    h = hashlib.sha256()
+    with open(out, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    local = start.astimezone(local_now(cfg).tzinfo) + dt.timedelta(seconds=t0)
+    name = f"{label} {local:%Y-%m-%d %H-%M-%S} evidence.mp4"
+    exports = drive.folder("Exports", drive.root(), {"nestrec": "exports"})
+    fid = drive.upload(out, name, exports, "video/mp4",
+                       {"nestrec": "export", "sha256": digest, "source": job["clip"]})
+    drive.set_props(fid, {"nestrec": "export", "sha256": digest, "source": job["clip"]},
+                    description=(f"Evidence copy of {label}, starting {local:%Y-%m-%d %H:%M:%S %Z}, "
+                                 f"{t1 - t0 if t1 > t0 else 'full'} s. Date/time stamp burned in.\n"
+                                 f"SHA-256 fingerprint: {digest}\n"
+                                 f"Check it with: sha256sum \"{name}\""))
+    for pth in (src, out):
+        if os.path.exists(pth):
+            os.remove(pth)
+    log.info("evidence copy made: %s (sha256 %s...)", name, digest[:12])
+    return fid
+
+
+def process_jobs(cfg, drive):
+    """Requests the viewer leaves in Drive (one small JSON file each)."""
+    jobs = drive._q("appProperties has { key='nestrec' and value='job' } and "
+                    "appProperties has { key='status' and value='pending' } and trashed = false",
+                    "files(id,name)")
+    for j in jobs:
+        try:
+            job = drive.read_json(j["id"])
+            drive.set_props(j["id"], {"nestrec": "job", "status": "working"})
+            if job.get("kind") == "export":
+                make_evidence_copy(cfg, drive, job)
+            drive.delete(j["id"])
+        except Exception as e:
+            log.exception("job %s failed", j["name"])
+            drive.set_props(j["id"], {"nestrec": "job", "status": "error", "error": str(e)[:90]})
+
+
+def enforce_expiry(drive):
+    """Stop shared clip links and guest access when their time is up."""
+    now = dt.datetime.now(dt.timezone.utc)
+    for f in drive._q("appProperties has { key='shared' and value='1' } and trashed = false",
+                      "files(id,appProperties)"):
+        p = f.get("appProperties") or {}
+        try:
+            until = dt.datetime.fromisoformat(p.get("shareUntil", "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if until <= now:
+            if p.get("sharePerm"):
+                drive.delete_permission(f["id"], p["sharePerm"])
+            drive.set_props(f["id"], {"shared": "0"})
+            log.info("shared link expired for %s", f["id"])
+    sid = drive.settings_file()
+    if not sid:
+        return
+    settings = drive.read_json(sid)
+    guests, keep = settings.get("guests") or [], []
+    for g in guests:
+        try:
+            until = dt.datetime.fromisoformat(g["until"].replace("Z", "+00:00"))
+        except (KeyError, ValueError):
+            keep.append(g)
+            continue
+        if until <= now:
+            if g.get("permId"):
+                drive.delete_permission(drive.root(), g["permId"])
+            log.info("guest access ended for %s", g.get("email"))
+        else:
+            keep.append(g)
+    if len(keep) != len(guests):
+        settings["guests"] = keep
+        drive.write_json(sid, settings)
+
+
+def jobs_loop(cfg, drive, stop):
+    last_expiry = 0
+    while not stop.is_set():
+        _safe(process_jobs, cfg, drive)
+        if time.time() - last_expiry > 600:
+            last_expiry = time.time()
+            _safe(enforce_expiry, drive)
+        stop.wait(30)
 
 
 def refresh_names(drive, notifier):
