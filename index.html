@@ -50,16 +50,19 @@ aside h3{margin:14px 8px 6px;font-size:11px;text-transform:uppercase;letter-spac
 .day.sel{background:var(--text);color:#111}
 .day.sel .c{color:#555}
 .day.empty{color:var(--faint)}
-.filters{display:flex;gap:4px;padding:0 6px}
+.filters{display:flex;flex-wrap:wrap;gap:4px;padding:0 6px}
 .chip{padding:5px 10px;border-radius:99px;border:1px solid var(--line);font-size:12px;color:var(--dim)}
 .chip.on{background:var(--panel2);color:var(--text);border-color:#3a414c}
 
 main{overflow:auto;padding:16px;display:flex;flex-direction:column;gap:14px;min-width:0}
 
 /* ===================================================================== PLAYER */
-.player{position:relative;background:#000;border-radius:var(--radius);overflow:hidden;aspect-ratio:16/9;max-height:62vh;width:100%;margin:0 auto}
+.player{flex:none;position:relative;background:#000;border-radius:var(--radius);overflow:hidden;aspect-ratio:16/9;max-height:62vh;width:100%;margin:0 auto}
 .player video{width:100%;height:100%;display:block;object-fit:contain;background:#000}
 .player .overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;color:var(--dim);pointer-events:none;text-align:center;padding:20px}
+.player>.overlay{z-index:3}
+.live .overlay{z-index:3;background:#000a;flex-direction:column}
+.live .overlay .btn{margin-top:6px}
 .player .badge{position:absolute;top:12px;left:12px;display:flex;gap:8px;align-items:center;background:#000a;padding:5px 10px;border-radius:7px;font-size:13px;backdrop-filter:blur(6px)}
 .player .clock{position:absolute;top:12px;right:12px;background:#000a;padding:5px 10px;border-radius:7px;font:600 13px var(--mono);backdrop-filter:blur(6px)}
 .bar{height:4px;width:180px;background:#ffffff22;border-radius:2px;overflow:hidden}
@@ -128,6 +131,37 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
 kbd{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 6px}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:#111;padding:9px 16px;border-radius:9px;font-weight:600;z-index:200}
 
+/* ===================================================================== LIVE / GRID / KEEP / STORAGE */
+.live-btn{display:inline-flex;align-items:center;gap:7px}
+.live-btn i{width:8px;height:8px;border-radius:50%;background:var(--danger)}
+.live-btn.on{background:var(--danger);color:#fff;border-color:transparent}
+.live-btn.on i{background:#fff}
+.live,.cgrid{position:absolute;inset:0;background:#000}
+.live video{width:100%;height:100%;object-fit:contain;display:block}
+.live .rec{width:9px;height:9px;border-radius:50%;background:var(--danger);animation:blink 1.4s infinite}
+@keyframes blink{50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.live .rec{animation:none}}
+.live .badge{z-index:4}
+.livebar{z-index:4;position:absolute;left:0;right:0;bottom:0;display:flex;gap:6px;padding:10px;flex-wrap:wrap;background:linear-gradient(transparent,#000c)}
+.livebar button{padding:7px 12px;border-radius:99px;background:#ffffff1f;font-size:13px;backdrop-filter:blur(6px)}
+.livebar button.on{background:#fff;color:#111;font-weight:600}
+.livebar .grow{flex:1}
+.cgrid{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:2px;background:#222}
+.cgrid .cell{position:relative;background:#000;overflow:hidden;min-height:0}
+.cgrid video{width:100%;height:100%;object-fit:contain;display:block}
+.cgrid .cell .badge{top:6px;left:6px;font-size:11px;padding:3px 7px}
+.cgrid .cell .none{position:absolute;inset:0;display:grid;place-items:center;color:var(--faint);font-size:12px}
+.cgrid .cell.master{outline:2px solid var(--text);outline-offset:-2px}
+#keepBtn.on{color:var(--accent)}
+.kept-star{color:var(--accent);font-size:12px}
+.tag.zone{background:#ffffff14;color:var(--dim);text-transform:none;letter-spacing:0;font-weight:600}
+.storage{padding:4px 8px}
+.sbar{height:8px;border-radius:4px;background:var(--panel2);display:flex;overflow:hidden;margin:4px 0 8px}
+.sbar div{height:100%}
+#sbarRec{background:var(--accent)} #sbarOther{background:#5b616b}
+#stext{font-size:12px;color:var(--dim);line-height:1.5}
+#stext b{color:var(--text);font-weight:600}
+
 /* ===================================================================== SIGN-IN */
 .signin{grid-column:1/3;display:grid;place-items:center;padding:30px}
 .signin .box{max-width:420px;text-align:center}
@@ -156,6 +190,8 @@ kbd{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);
     <span class="demo-tag hidden" id="demoTag">DEMO DATA</span>
     <div class="grow"></div>
     <span class="who" id="who"></span>
+    <button class="btn live-btn hidden" id="liveBtn" title="Watch a camera live (V)"><i></i>Live</button>
+    <button class="btn hidden" id="gridBtn" title="Show all cameras side by side (G)">All cameras</button>
     <button class="btn hidden" id="refreshBtn" title="Reload clip list (R)">Refresh</button>
     <button class="btn" id="helpBtn" title="Keyboard shortcuts (?)">?</button>
     <button class="btn hidden" id="signOutBtn">Sign out</button>
@@ -178,9 +214,12 @@ kbd{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);
       <button class="chip on" data-f="all">All</button>
       <button class="chip" data-f="person">People</button>
       <button class="chip" data-f="motion">Motion</button>
+      <button class="chip" data-f="kept">★&nbsp;Kept</button>
     </div>
     <h3>Days</h3>
     <div id="dayList"></div>
+    <h3>Storage</h3>
+    <div class="storage" id="storage"><div class="sbar"><div id="sbarRec"></div><div id="sbarOther"></div></div><div id="stext">…</div></div>
   </aside>
 
   <main id="main" class="hidden">
@@ -189,6 +228,13 @@ kbd{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);
       <div class="overlay" id="overlay"><div>Pick a clip to start</div></div>
       <div class="badge hidden" id="badge"></div>
       <div class="clock hidden" id="clock"></div>
+      <div class="cgrid hidden" id="cgrid"></div>
+      <div class="live hidden" id="live">
+        <video id="liveVideo" playsinline autoplay muted></video>
+        <div class="overlay" id="liveMsg"></div>
+        <div class="badge"><span class="rec"></span><span id="liveName">Live</span></div>
+        <div class="livebar" id="liveBar"></div>
+      </div>
     </div>
 
     <div class="controls" id="controls">
@@ -211,6 +257,7 @@ kbd{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);
       <input type="range" class="vol" id="vol" min="0" max="100" value="100" aria-label="Volume">
       <span class="sep"></span>
       <button class="ic on" id="autoBtn" title="Auto-play next clip (A)"><svg viewBox="0 0 24 24"><path d="M12 4V1L8 5l4 4V6c3.3 0 6 2.7 6 6 0 1-.3 2-.7 2.8l1.5 1.5A8 8 0 0 0 20 12c0-4.4-3.6-8-8-8zm0 14c-3.3 0-6-2.7-6-6 0-1 .3-2 .7-2.8L5.2 7.7A8 8 0 0 0 4 12c0 4.4 3.6 8 8 8v3l4-4-4-4v3z"/></svg></button>
+      <button class="ic" id="keepBtn" title="Keep this clip past 30 days (S)"><svg viewBox="0 0 24 24"><path id="keepPath" d="M22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2l5.5 4.7L5.8 21 12 17.3 18.2 21l-1.7-7.1L22 9.2zM12 15.4l-3.8 2.3 1-4.3-3.3-2.9 4.4-.4L12 6.1l1.7 4 4.4.4-3.3 2.9 1 4.3L12 15.4z"/></svg></button>
       <button class="ic" id="dlBtn" title="Download clip (D)"><svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg></button>
       <button class="ic" id="delBtn" title="Delete clip (Delete)"><svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button>
       <button class="ic" id="fsBtn" title="Full screen (F)"><svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg></button>
@@ -238,11 +285,15 @@ kbd{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);
    ===================================================================== */
 const CONFIG = {
   CLIENT_ID: "397176713980-1o491akun0a8rvtqin9bkgel5bims4vd.apps.googleusercontent.com",                // your OAuth Web client ID (README step 9)
+  DEVICE_ACCESS_PROJECT: "097685cf-8507-4144-bf8c-39f4508a58a5",    // Device Access project ID, for live view
   RETENTION_DAYS: 30,
   CACHE_CLIPS: 4,               // how many downloaded clips to keep in memory
   CAMERA_COLORS: ["#f5a524","#4cc2ff","#a78bfa","#34d399","#f472b6","#fb923c","#60a5fa","#facc15"],
 };
-const SCOPE = "https://www.googleapis.com/auth/drive.file";
+// drive.file: change our own clips (keep/delete). drive.readonly: also see recordings
+// someone shared with you (so a second family account can watch).
+const SCOPE = "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly";
+const SDM_SCOPE = "https://www.googleapis.com/auth/sdm.service";
 const DEMO = new URLSearchParams(location.search).has("demo") || !CONFIG.CLIENT_ID && location.protocol === "file:";
 
 /* ===================================================================== STATE */
@@ -282,6 +333,7 @@ const camColor = name => (S.cams.find(c => c.name === name) || {}).color || "#88
 function toast(msg){ const t = document.createElement("div"); t.className="toast"; t.textContent=msg; document.body.append(t); setTimeout(()=>t.remove(), 2200); }
 function visibleClips(){
   const on = new Set(S.cams.filter(c=>c.on).map(c=>c.name));
+  if (S.filter === "kept") return S.clips.filter(c => c.keep && on.has(c.cam));
   return S.clips.filter(c => c.day === S.day && on.has(c.cam) && (S.filter === "all" || c.trigger === S.filter));
 }
 
@@ -307,7 +359,7 @@ async function loadClipsFromDrive(){
   let page = "", out = [];
   do {
     const params = new URLSearchParams({q, pageSize:"1000", spaces:"drive",
-      fields:"nextPageToken,files(id,name,size,appProperties)"});
+      fields:"nextPageToken,files(id,name,size,appProperties,parents,ownedByMe)"});
     if (page) params.set("pageToken", page);
     const j = await (await api("files?" + params)).json();
     out = out.concat(j.files || []); page = j.nextPageToken;
@@ -316,7 +368,8 @@ async function loadClipsFromDrive(){
     const p = f.appProperties || {};
     const start = new Date(p.start), end = new Date(p.end || p.start);
     return {id:f.id, name:f.name, cam:p.camera||"Camera", start, end, day:p.day||dayKey(start),
-            trigger:p.trigger||"motion", thumb:p.thumb||"", size:+f.size||0};
+            trigger:p.trigger||"motion", thumb:p.thumb||"", size:+f.size||0,
+            keep:p.keep==="1", zones:p.zones||"", parents:f.parents||[], mine:f.ownedByMe!==false};
   });
 }
 async function fetchMedia(id, onProgress){
@@ -342,7 +395,8 @@ function demoClips(){
       const len = 180 + Math.floor(rnd()*220);
       out.push({id:"demo"+(n++), name:"", cam:names[Math.floor(rnd()*3)], start,
         end:new Date(start.getTime()+len*1000), day:dayKey(start),
-        trigger: rnd() < .35 ? "person" : "motion", thumb:"", size:0});
+        trigger: rnd() < .35 ? "person" : "motion", thumb:"", size: Math.round(len * 150e3),
+        keep: rnd() < .04, zones: rnd() < .3 ? ["Patio","Gate","Driveway"][Math.floor(rnd()*3)] : "", parents:[], mine:true});
     }
   }
   return out;
@@ -395,6 +449,11 @@ function renderSide(){
 /* ===================================================================== RENDER: TIMELINE */
 function renderTimeline(){
   const tl = $("timeline"), clips = visibleClips();
+  if (S.filter === "kept"){
+    $("dayTitle").textContent = "Kept clips";
+    $("daySub").textContent = `${clips.length} kept · these are never auto-deleted`;
+    tl.innerHTML = ""; return;
+  }
   $("dayTitle").textContent = dayLabel(S.day);
   const ppl = clips.filter(c=>c.trigger==="person").length;
   $("daySub").textContent = `${clips.length} clip${clips.length===1?"":"s"}` + (ppl ? ` · ${ppl} with people` : "");
@@ -463,14 +522,14 @@ function renderGrid(){
   const g = $("grid"), clips = visibleClips().slice().reverse();
   $("clipCount").textContent = clips.length ? "newest first" : "";
   g.innerHTML = "";
-  if (!clips.length){ g.innerHTML = `<div class="empty-state" style="grid-column:1/-1">No clips for this day.</div>`; return; }
+  if (!clips.length){ g.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${S.filter === "kept" ? "No kept clips yet. Press ★ while watching a clip to keep it past 30 days." : "No clips for this day."}</div>`; return; }
   for (const c of clips){
     const b = document.createElement("button");
     b.className = "clip" + (S.cur && S.cur.id === c.id ? " cur" : "");
     b.innerHTML = `<div class="th" data-id="${c.id}"><span class="dur">${fmtDur((c.end-c.start)/1000)}</span></div>
       <div class="meta"><span class="dot" style="width:8px;height:8px;border-radius:2px;background:${camColor(c.cam)}"></span>
-      <b>${fmtShort(c.start)}</b><span class="cn"></span><span class="tag ${c.trigger}">${c.trigger}</span></div>`;
-    b.querySelector(".cn").textContent = c.cam;
+      <b>${S.filter === "kept" ? dayLabel(c.day) + " " : ""}${fmtShort(c.start)}</b><span class="cn"></span>${c.keep ? '<span class="kept-star" title="Kept">★</span>' : ""}<span class="tag ${c.trigger}">${c.trigger}</span></div>`;
+    b.querySelector(".cn").textContent = c.cam + (c.zones ? " · " + c.zones.replace(/,/g, ", ") : "");
     b.onclick = () => play(c);
     g.append(b);
     thumbObserver.observe(b.querySelector(".th"));
@@ -480,7 +539,8 @@ function renderAll(){ renderSide(); renderTimeline(); renderGrid(); }
 
 /* ===================================================================== PLAYBACK */
 async function play(c, startAt = 0){
-  S.cur = c; S.loadingId = c.id;
+  if (S.live.on) closeLive();
+  S.cur = c; S.loadingId = c.id; updateKeepBtn();
   if (c.day !== S.day){ S.day = c.day; renderSide(); }
   renderTimeline(); renderGrid();
   $("badge").innerHTML = `<span class="dot" style="width:9px;height:9px;border-radius:2px;background:${camColor(c.cam)}"></span><span></span><span class="tag ${c.trigger}">${c.trigger}</span>`;
@@ -499,6 +559,7 @@ async function play(c, startAt = 0){
   $("overlay").classList.add("hidden");
   video.src = url; video.playbackRate = +$("speed").value;
   video.currentTime = startAt;
+  if (S.grid) buildCamGrid(c);
   video.play().catch(()=>{});
   prefetchNext();
 }
@@ -593,6 +654,9 @@ $("autoBtn").onclick = () => { S.autoplay = !S.autoplay; $("autoBtn").classList.
 $("dlBtn").onclick = download;
 $("delBtn").onclick = askDelete;
 $("fsBtn").onclick = fullscreen;
+$("keepBtn").onclick = toggleKeep;
+$("gridBtn").onclick = () => { if (!S.cur && !S.grid){ const l = visibleClips(); if (l.length) play(l[l.length-1]); } toggleGrid(); };
+$("liveBtn").onclick = () => S.live.on ? closeLive() : openLive();
 $("menuBtn").onclick = () => $("side").classList.toggle("open");
 $("helpBtn").onclick = showHelp;
 $("refreshBtn").onclick = () => refresh(true);
@@ -613,6 +677,7 @@ document.addEventListener("keydown", e => {
     "[": () => setSpeed(speeds[Math.max(0, si-1)]), "]": () => setSpeed(speeds[Math.min(speeds.length-1, si+1)]),
     m: () => video.muted = !video.muted, f: fullscreen, a: () => $("autoBtn").click(),
     d: download, Delete: askDelete, r: () => refresh(true), "?": showHelp,
+    s: toggleKeep, g: () => $("gridBtn").click(), v: () => $("liveBtn").click(),
     Home: () => video.currentTime = 0, End: () => { if (video.duration) video.currentTime = video.duration - 0.1; },
   };
   const fn = map[e.key] || map[e.key.toLowerCase()];
@@ -622,13 +687,232 @@ function showHelp(){
   const k = [["Space / K","Play / pause"],["J / L","Back / forward 10 s"],["← / →","Back / forward 5 s"],
     [", / .","Previous / next frame"],["P / N  (↑ / ↓)","Previous / next clip"],["[ / ]","Slower / faster"],
     ["M","Mute"],["F or double-click","Full screen"],["A","Auto-play next clip"],["D","Download clip"],
-    ["Delete","Delete clip"],["R","Refresh list"],["Home / End","Start / end of clip"]];
+    ["Delete","Delete clip"],["S","Keep clip (★)"],["G","All cameras side by side"],["V","Live view"],
+    ["R","Refresh list"],["Home / End","Start / end of clip"]];
   openModal(`<h3>Keyboard shortcuts</h3><div class="keys">${k.map(([a,b]) => `<span>${a.split(" ").map(x => x.length<=6&&x!=="/"&&x!=="or"&&!x.startsWith("(")?`<kbd>${x}</kbd>`:x).join(" ")}</span><span style="color:var(--dim)">${b}</span>`).join("")}</div>
     <div class="row"><button class="btn" data-close>Close</button></div>`);
 }
 function openModal(html){ $("modalBox").innerHTML = html; $("modal").classList.remove("hidden"); $("modalBox").querySelectorAll("[data-close]").forEach(b => b.onclick = closeModal); }
 function closeModal(){ $("modal").classList.add("hidden"); }
 $("modal").onclick = e => { if (e.target.id === "modal") closeModal(); };
+
+/* ===================================================================== KEEP */
+let keptFolderId = null;
+async function q1(q){
+  const j = await (await api("files?" + new URLSearchParams({q, spaces:"drive", fields:"files(id)", pageSize:"5"}))).json();
+  return (j.files || [])[0];
+}
+async function getKeptFolder(){
+  if (keptFolderId) return keptFolderId;
+  const found = await q1("appProperties has { key='nestrec' and value='kept' } and trashed = false");
+  if (found) return keptFolderId = found.id;
+  const root = await q1("appProperties has { key='nestrec' and value='root' } and trashed = false");
+  if (!root) throw new Error("recordings folder not found");
+  const r = await api("files?fields=id", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({name:"Kept", mimeType:"application/vnd.google-apps.folder", parents:[root.id], appProperties:{nestrec:"kept"}})});
+  return keptFolderId = (await r.json()).id;
+}
+async function patchFile(id, props, addParent, removeParents){
+  const qs = new URLSearchParams({fields:"id,parents"});
+  if (addParent){ qs.set("addParents", addParent); if (removeParents.length) qs.set("removeParents", removeParents.join(",")); }
+  const r = await api("files/" + id + "?" + qs, {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({appProperties: props})});
+  return r.json();
+}
+async function toggleKeep(){
+  const c = S.cur; if (!c) return toast("Pick a clip first");
+  const keep = !c.keep;
+  try{
+    if (!DEMO){
+      let add = null, remove = [];
+      if (keep){ add = await getKeptFolder(); remove = c.parents.filter(p => p !== add); }
+      const res = await patchFile(c.id, {keep: keep ? "1" : "0"}, add, remove);
+      c.parents = res.parents || c.parents;
+      if (c.thumb) patchFile(c.thumb, {keep: keep ? "1" : "0"}, add, remove).catch(()=>{});
+    }
+    c.keep = keep;
+    updateKeepBtn(); renderGrid(); renderSide();
+    toast(keep ? "Kept. This clip won't be auto-deleted" : "No longer kept. It will be deleted after 30 days");
+  }catch(e){ toast(/403|404/.test(e.message) ? "Only the account that owns the recordings can keep clips" : "Couldn't keep: " + e.message); }
+}
+function updateKeepBtn(){ const on = !!(S.cur && S.cur.keep); $("keepBtn").classList.toggle("on", on);
+  $("keepPath").setAttribute("d", on ? "M12 17.3 18.2 21l-1.6-7L22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2 7.4 14l-1.6 7z"
+    : "M22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2l5.5 4.7L5.8 21 12 17.3 18.2 21l-1.7-7.1L22 9.2zM12 15.4l-3.8 2.3 1-4.3-3.3-2.9 4.4-.4L12 6.1l1.7 4 4.4.4-3.3 2.9 1 4.3L12 15.4z"); }
+
+/* ===================================================================== STORAGE */
+const fmtBytes = b => b >= 1e12 ? (b/1e12).toFixed(2)+" TB" : b >= 1e9 ? (b/1e9).toFixed(1)+" GB" : (b/1e6).toFixed(0)+" MB";
+async function loadStorage(){
+  const rec = S.clips.reduce((a,c) => a + c.size, 0);
+  const weekAgo = Date.now() - 7*864e5;
+  const perDay = S.clips.filter(c => c.start >= weekAgo).reduce((a,c) => a + c.size, 0) / 7;
+  const mine = S.clips.length === 0 || S.clips.some(c => c.mine);
+  let quota = null;
+  if (DEMO) quota = {limit: 2e12, usage: 6.1e11};
+  else if (mine){ try{ quota = (await (await api("about?fields=storageQuota")).json()).storageQuota; }catch{} }
+  let txt = `<b>${fmtBytes(rec)}</b> in ${S.clips.length} clip${S.clips.length===1?"":"s"}`;
+  if (perDay > 0) txt += ` · about <b>${fmtBytes(perDay)}</b>/day`;
+  if (quota && +quota.limit){
+    const limit = +quota.limit, used = +quota.usage, free = Math.max(0, limit - used);
+    $("sbarRec").style.width = Math.min(100, rec/limit*100) + "%";
+    $("sbarOther").style.width = Math.min(100, Math.max(0, used-rec)/limit*100) + "%";
+    txt += `<br>Drive: ${fmtBytes(used)} of ${fmtBytes(limit)} used`;
+    if (perDay > 0){ const steady = perDay * CONFIG.RETENTION_DAYS;
+      txt += steady > free + rec ? `<br><span style="color:var(--danger)">At this rate 30 days needs ${fmtBytes(steady)}, more than you have free.</span>`
+                                 : `<br>30 days at this rate ≈ ${fmtBytes(steady)}, which fits.`; }
+  } else if (!mine){ txt += "<br>Stored in the family account's Drive."; $("sbarRec").style.width = "0"; }
+  $("stext").innerHTML = txt;
+}
+
+/* ===================================================================== ALL-CAMERAS GRID */
+S.grid = false; S.followers = [];
+function toggleGrid(force){
+  S.grid = force ?? !S.grid;
+  $("gridBtn").classList.toggle("primary", S.grid);
+  store.set("grid", S.grid);
+  if (S.grid && S.cur) buildCamGrid(S.cur);
+  if (!S.grid) exitCamGrid();
+}
+function exitCamGrid(){
+  S.followers.forEach(f => { f.v.pause(); f.v.removeAttribute("src"); });
+  S.followers = [];
+  $("player").insertBefore(video, $("overlay"));
+  $("cgrid").classList.add("hidden"); $("cgrid").innerHTML = "";
+}
+async function buildCamGrid(c){
+  const g = $("cgrid"); g.innerHTML = ""; g.classList.remove("hidden");
+  S.followers.forEach(f => f.v.removeAttribute("src")); S.followers = [];
+  const cams = S.cams.filter(x => x.on).slice(0, 4);
+  if (!cams.some(x => x.name === c.cam)) cams[cams.length ? Math.min(cams.length, 4) - 1 : 0] = S.cams.find(x => x.name === c.cam);
+  for (const cam of cams){
+    const cell = document.createElement("div"); cell.className = "cell";
+    cell.innerHTML = `<div class="badge"><span class="dot" style="width:8px;height:8px;border-radius:2px;background:${cam.color}"></span><span></span></div>`;
+    cell.querySelector(".badge span:last-child").textContent = cam.name;
+    g.append(cell);
+    if (cam.name === c.cam){ cell.classList.add("master"); cell.prepend(video); continue; }
+    const o = S.clips.filter(x => x.cam === cam.name && x.start < c.end && x.end > c.start)
+                     .sort((a,b) => Math.abs(a.start-c.start) - Math.abs(b.start-c.start))[0];
+    const none = document.createElement("div"); none.className = "none";
+    none.textContent = o ? "Loading…" : "No motion at this time"; cell.append(none);
+    if (!o) continue;
+    const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.preload = "auto";
+    cell.prepend(v);
+    cell.style.cursor = "pointer"; cell.title = "Play this camera's clip"; cell.onclick = () => play(o);
+    const f = {v, none, offset: (o.start - c.start) / 1000};
+    S.followers.push(f);
+    fetchMedia(o.id).then(url => { if (!S.followers.includes(f)) return; cacheBlob(o.id, url); v.src = url; syncFollowers(); })
+                    .catch(() => none.textContent = "Couldn't load");
+  }
+}
+function syncFollowers(){
+  for (const f of S.followers){
+    if (!f.v.src) continue;
+    const t = video.currentTime - f.offset, d = f.v.duration || 0;
+    const inside = t >= 0 && (!d || t <= d);
+    f.none.textContent = inside ? "" : (t < 0 ? "Starts in " + fmtDur(-t) : "Clip ended");
+    f.none.style.display = inside ? "none" : "grid";
+    if (!inside){ f.v.pause(); continue; }
+    if (Math.abs(f.v.currentTime - t) > 0.5) f.v.currentTime = t;
+    f.v.playbackRate = video.playbackRate;
+    if (video.paused) f.v.pause(); else f.v.play().catch(()=>{});
+  }
+}
+["timeupdate","play","pause","seeked","ratechange"].forEach(ev => video.addEventListener(ev, () => { if (S.grid) syncFollowers(); }));
+
+/* ===================================================================== LIVE VIEW */
+S.live = {on:false, dev:null, pc:null, session:null, timer:null, devices:null, sdm:null, sdmExp:0};
+const liveVideo = $("liveVideo");
+function getSdmToken(interactive){
+  if (S.live.sdm && Date.now() < S.live.sdmExp) return Promise.resolve(S.live.sdm);
+  if (!interactive) return Promise.reject(new Error("needs-click"));
+  return new Promise((resolve, reject) => {
+    const tc = google.accounts.oauth2.initTokenClient({client_id: CONFIG.CLIENT_ID, scope: SDM_SCOPE,
+      callback: r => { if (r.error) return reject(new Error(r.error)); S.live.sdm = r.access_token; S.live.sdmExp = Date.now() + (r.expires_in - 120) * 1000; resolve(r.access_token); }});
+    tc.requestAccessToken({prompt: ""});
+  });
+}
+async function sdm(path, body){
+  const base = "https://smartdevicemanagement.googleapis.com/v1/";
+  const r = await fetch(base + path, {method: body ? "POST" : "GET",
+    headers: {Authorization: "Bearer " + S.live.sdm, "Content-Type": "application/json"}, body: body ? JSON.stringify(body) : undefined});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((j.error && j.error.message) || ("camera error " + r.status));
+  return j;
+}
+function liveMsg(html){ $("liveMsg").innerHTML = html; $("liveMsg").style.display = html ? "flex" : "none"; }
+function renderLiveBar(){
+  const bar = $("liveBar"); bar.innerHTML = "";
+  for (const d of (S.live.devices || [])){
+    const b = document.createElement("button"); b.textContent = d.label;
+    b.classList.toggle("on", S.live.dev && S.live.dev.name === d.name);
+    b.onclick = () => startLive(d); bar.append(b);
+  }
+  const sp = document.createElement("span"); sp.className = "grow"; bar.append(sp);
+  const m = document.createElement("button"); m.textContent = liveVideo.muted ? "🔇 Sound off" : "🔊 Sound on";
+  m.onclick = () => { liveVideo.muted = !liveVideo.muted; renderLiveBar(); }; bar.append(m);
+  const x = document.createElement("button"); x.textContent = "Close live"; x.onclick = () => closeLive(); bar.append(x);
+}
+async function openLive(wantName){
+  S.live.on = true; $("liveBtn").classList.add("on"); $("live").classList.remove("hidden");
+  video.pause(); if (S.grid) toggleGrid(false);
+  if (DEMO){ liveMsg("<div>Live view needs a real sign-in.<br>In demo mode there are no cameras to connect to.</div>"); renderLiveBar(); return; }
+  if (!CONFIG.DEVICE_ACCESS_PROJECT){ liveMsg("<div>Set DEVICE_ACCESS_PROJECT in the viewer settings to use live view.</div>"); return; }
+  try{ await getSdmToken(false); }
+  catch{
+    liveMsg(`<div>Live view needs permission to see your cameras.</div><button class="btn primary" id="liveAllow" style="pointer-events:auto">Connect cameras</button>`);
+    $("liveAllow").onclick = async () => { try{ await getSdmToken(true); openLive(wantName); }catch(e){ liveMsg("<div>Permission wasn't granted.</div>"); } };
+    return;
+  }
+  try{
+    if (!S.live.devices){
+      liveMsg("<div>Finding cameras…</div>");
+      const j = await sdm(`enterprises/${CONFIG.DEVICE_ACCESS_PROJECT}/devices`);
+      S.live.devices = (j.devices || []).filter(d => d.traits && d.traits["sdm.devices.traits.CameraLiveStream"])
+        .map(d => ({name: d.name, label: (d.traits["sdm.devices.traits.Info"] || {}).customName || (d.parentRelations||[{}])[0].displayName || "Camera"}))
+        .sort((a,b) => a.label.localeCompare(b.label));
+    }
+    if (!S.live.devices.length){ liveMsg("<div>No cameras are shared with this Google account.<br>Live view works when signed in as the account that owns the cameras.</div>"); renderLiveBar(); return; }
+    const pick = S.live.devices.find(d => d.label === wantName) || S.live.devices.find(d => wantName && d.label.includes(wantName))
+              || S.live.devices.find(d => S.cur && d.label === S.cur.cam) || S.live.dev || S.live.devices[0];
+    startLive(pick);
+  }catch(e){ liveMsg("<div>Couldn't reach your cameras: " + e.message.replace(/</g,"&lt;") + "</div>"); renderLiveBar(); }
+}
+async function stopSession(){
+  clearTimeout(S.live.timer);
+  const {pc, session, dev} = S.live; S.live.pc = null; S.live.session = null;
+  if (session && dev) sdm(dev.name + ":executeCommand", {command:"sdm.devices.commands.CameraLiveStream.StopWebRtcStream", params:{mediaSessionId: session}}).catch(()=>{});
+  if (pc) pc.close();
+}
+async function startLive(dev){
+  await stopSession();
+  S.live.dev = dev; renderLiveBar(); $("liveName").textContent = dev.label + " · live";
+  liveMsg("<div>Waking up " + dev.label.replace(/</g,"&lt;") + "…<br><span style='font-size:12px'>Battery cameras take a few seconds</span></div>");
+  liveVideo.srcObject = null;
+  const pc = new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+  S.live.pc = pc;
+  // Nest needs audio, video and a data channel, in that order
+  pc.addTransceiver("audio", {direction:"recvonly"});
+  pc.addTransceiver("video", {direction:"recvonly"});
+  pc.createDataChannel("dataSendChannel");
+  const stream = new MediaStream();
+  pc.ontrack = e => { stream.addTrack(e.track); liveVideo.srcObject = stream; liveVideo.play().catch(()=>{}); };
+  try{
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise(r => { if (pc.iceGatheringState === "complete") return r(); const t = setTimeout(r, 1500);
+      pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === "complete"){ clearTimeout(t); r(); } }; });
+    const res = await sdm(dev.name + ":executeCommand", {command:"sdm.devices.commands.CameraLiveStream.GenerateWebRtcStream", params:{offerSdp: pc.localDescription.sdp}});
+    if (S.live.pc !== pc) return;
+    await pc.setRemoteDescription({type:"answer", sdp: res.results.answerSdp});
+    S.live.session = res.results.mediaSessionId;
+    // Google ends each live session after ~5 minutes: reconnect just before that
+    const ms = Math.max(30e3, new Date(res.results.expiresAt) - Date.now() - 8e3);
+    S.live.timer = setTimeout(() => { if (S.live.on && S.live.dev === dev) startLive(dev); }, ms);
+  }catch(e){ if (S.live.pc === pc) liveMsg("<div>Couldn't start live view: " + e.message.replace(/</g,"&lt;") + "</div>"); }
+}
+liveVideo.addEventListener("playing", () => liveMsg(""));
+function closeLive(){
+  S.live.on = false; stopSession(); liveVideo.srcObject = null;
+  $("live").classList.add("hidden"); $("liveBtn").classList.remove("on");
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden && S.live.on) closeLive(); });
 
 /* ===================================================================== START-UP */
 async function refresh(manual){
@@ -641,17 +925,22 @@ async function refresh(manual){
     S.day = today;
   }
   renderAll();
+  loadStorage();
   if (manual) toast(`Loaded ${S.clips.length} clips`);
 }
 function showApp(){
   $("signin").classList.add("hidden");
   $("side").classList.remove("hidden"); $("main").classList.remove("hidden");
-  $("refreshBtn").classList.remove("hidden");
+  ["refreshBtn","liveBtn","gridBtn"].forEach(id => $(id).classList.remove("hidden"));
   S.autoplay = store.get("auto", true); $("autoBtn").classList.toggle("on", S.autoplay);
   setSpeed(store.get("speed", "1"));
   video.volume = store.get("vol", 1); video.muted = store.get("muted", false);
   paintRange($("vol")); paintRange($("seek"));
-  refresh(false);
+  if (store.get("grid", false)){ S.grid = true; $("gridBtn").classList.add("primary"); }
+  refresh(false).then(() => {
+    const want = new URLSearchParams(location.search).get("live");
+    if (want) openLive(want);   // opened from a phone alert
+  });
 }
 function initGoogle(){
   S.tokenClient = google.accounts.oauth2.initTokenClient({client_id: CONFIG.CLIENT_ID, scope: SCOPE, callback: () => {}});
