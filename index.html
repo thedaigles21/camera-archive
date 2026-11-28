@@ -252,6 +252,21 @@ code{font:13px var(--mono);background:var(--s2);padding:2px 6px;border-radius:6p
 .radio .o{width:20px;height:20px;border-radius:50%;border:2px solid var(--on2);flex:none}
 .radio.on .o{border:6px solid var(--primary)}
 .radio .s2{font-size:12px;color:var(--on2)}
+.htoggle{display:inline-flex;background:var(--s2);border-radius:18px;padding:3px}
+.htoggle button{height:30px;padding:0 14px;border-radius:15px;font-size:14px;font-weight:500;color:var(--on2)}
+.htoggle button.on{background:var(--surface);color:var(--on);box-shadow:0 1px 3px #0002}
+.tl{position:relative;margin:4px 0 0;padding-bottom:75vh}
+.tl-in{position:relative}
+.tl-hr{position:absolute;left:0;right:0;border-top:1px solid var(--outline);font-size:11px;color:var(--faint);padding-left:2px}
+.tl-hr span{position:relative;top:-8px;background:var(--bg);padding-right:6px}
+.tl-seg{position:absolute;left:52px;width:10px;border-radius:5px;background:var(--s3)}
+.tl-ev{position:absolute;left:52px;width:10px;border-radius:5px}
+.tl-ev.person{background:var(--person)}.tl-ev.motion{background:var(--motion)}
+.tl-lab{position:absolute;left:72px;right:4px;display:flex;align-items:center;gap:8px;font-size:13px;transform:translateY(-50%);text-align:left}
+.tl-lab .th{width:72px;aspect-ratio:16/9;border-radius:8px;background:#1e2126 center/cover no-repeat;flex:none}
+.tl-line{position:sticky;z-index:4;height:0;border-top:2px solid var(--live);margin-right:-4px}
+.tl-line b{position:absolute;right:0;top:-12px;background:var(--live);color:#fff;font:600 12px var(--mono);padding:2px 8px;border-radius:10px}
+.tl-empty{position:absolute;left:72px;font-size:13px;color:var(--faint)}
 .demo-tag{font-size:11px;padding:2px 8px;border-radius:8px;background:var(--motion-bg);color:var(--motion);font-weight:600}
 </style>
 </head>
@@ -382,7 +397,7 @@ const fwd10 = `<svg class="i" viewBox="0 0 24 24"><path d="M12 5V1l5 5-5 5V7c-3.
 /* ===================================================================== STATE + HELPERS */
 const S = {
   token:null, tokenExp:0, tokenClient:null, email:"",
-  clips:[], cams:[], names:{}, guests:[], settingsId:null, places:[], state:{cameras:{}, refs:{}, moves:[]},
+  clips:[], segs:[], tls:[], cams:[], names:{}, guests:[], settingsId:null, places:[], state:{cameras:{}, refs:{}, moves:[]},
   cur:null, view:"cameras", camName:null, prevView:"cameras",
   f:{places:null, type:"all", day:"all", time:null},
   thumbs:new Map(), blobs:new Map(), grid:false, followers:[], mine:true,
@@ -503,6 +518,18 @@ async function loadClips(){
       thumb:p.thumb || "", size:+f.size || 0, keep:p.keep === "1", zones:p.zones || "", tags:(p.tags || "").split(",").filter(Boolean),
       parents:f.parents || [], mine:f.ownedByMe !== false, shared:p.shared === "1", shareUntil:p.shareUntil || "", place:p.place || ""}; });
 }
+async function loadFootage(){
+  if (DEMO){ S.segs = demoSegs(); S.tls = []; return; }
+  const list = async kind => { let page = "", out = [];
+    do { const ps = new URLSearchParams({q:`appProperties has { key='nestrec' and value='${kind}' } and trashed = false`, pageSize:"1000", spaces:"drive",
+           fields:"nextPageToken,files(id,appProperties,parents,ownedByMe)"}); if (page) ps.set("pageToken", page);
+      const j = await (await api("files?" + ps)).json(); out = out.concat(j.files || []); page = j.nextPageToken; } while (page);
+    return out.map(f => { const p = f.appProperties || {}, start = new Date(p.start);
+      return {id:f.id, cam:p.camera || "", start, end:new Date(p.end || p.start), day:p.day || dayKey(start), place:p.place || "",
+        trigger:kind === "segment" ? "24/7" : "time-lapse", tags:[], seg:true, keep:p.keep === "1", thumb:"", parents:f.parents || [], mine:f.ownedByMe !== false}; }); };
+  try{ const [a, b] = await Promise.all([list("segment"), list("timelapse")]); S.segs = a.sort((x, y) => x.start - y.start); S.tls = b; }
+  catch{ S.segs = []; S.tls = []; }
+}
 async function loadSettings(){
   if (DEMO){ const s = store.get("demoSettings", null) || {places: demoPlaces()}; S.names = s.names || {}; S.guests = s.guests || []; S.places = s.places || []; return; }
   try{
@@ -562,6 +589,15 @@ function demoState(){
       "5 Back Side Of House":{status:"mounted", place:"p1", since:ago(3), how:"auto"}},
     refs:{p1:[{id:"dref1", night:false}], p2:[{id:"dref2", night:false},{id:"dref3", night:true, auto:true}], p3:[{id:"dref4", night:false}], p4:[]},
     moves:[{camera:"5 Back Side Of House", from:"p4", to:"p1", status:"mounted", how:"auto", at:ago(3)}]};
+}
+function demoSegs(){
+  const out = [], now = Date.now();
+  for (const [cam, place] of [["3 Side Yard camera","p2"],["4 Backyard camera","p3"]]){
+    let t = Math.floor((now - 3 * 864e5) / 6e5) * 6e5;
+    while (t + 6e5 < now){ if (!(cam[0] === "4" && t % (864e5) < 3 * 36e5)) out.push({id:"seg" + cam[0] + t, cam, start:new Date(t), end:new Date(t + 6e5),
+      day:dayKey(new Date(t)), place, trigger:"24/7", tags:[], seg:true, thumb:"", parents:[], mine:true}); t += 6e5; }
+  }
+  return out;
 }
 function demoJob(kind, body){
   const st = S.state;
@@ -711,15 +747,12 @@ function renderCamera(){
   const list = S.clips.filter(c => c.cam === name).reverse();
   const today = list.filter(c => c.day === dayKey(new Date()));
   v.innerHTML = `<div class="pslot sticky-player" id="camSlot"></div>
-    <div class="pinfo hidden" id="camInfo"></div>
-    <div class="section-h"><h3>History</h3><span style="font-size:13px;color:var(--on2)">${today.length} today · ${list.length} in 30 days</span></div>
-    <div id="camList"></div>`;
+    <div class="pinfo hidden" id="camInfo"></div><div id="camHist"></div>`;
   $("camTitleEdit") && $("camTitleEdit").remove();
   if (S.mine && !DEMO || DEMO){ const b = document.createElement("button"); b.className = "iconbtn"; b.id = "camTitleEdit"; b.innerHTML = ic("edit");
     b.setAttribute("aria-label", "Rename camera"); b.onclick = () => askRename(name); $("title").after(b); }
-  $("camList").innerHTML = groupByDay(list);
-  bindEvRows(v); observeThumbs(v);
   mountPlayer($("camSlot"), $("camInfo"));
+  historyBlock(list, c => c.cam === name);
   const l = list[0];
   showPoster(l, [
     ...(CONFIG.DEVICE_ACCESS_PROJECT || DEMO ? [`<button class="pill primary" id="pLive">${ic("live",20)} Watch live</button>`] : []),
@@ -727,6 +760,102 @@ function renderCamera(){
   ]);
   if ($("pLive")) $("pLive").onclick = () => openLive(name);
   if ($("pLatest")) $("pLatest").onclick = () => play(l);
+}
+
+/* ===================================================================== TIMELINE
+   Scroll the page: the red line under the video is "now playing". 24/7 footage shows as a
+   grey bar; events are blue (people) or amber (motion). */
+const TL_K = 6;                       // seconds per pixel (10 px per minute)
+function historyBlock(list, pred){
+  const segs = S.segs.filter(pred), hasTl = segs.length > 0 || list.length > 0;
+  const mode = hasTl ? (S.histMode || (segs.length ? "timeline" : "events")) : "events";
+  const today = list.filter(c => c.day === dayKey(new Date())).length;
+  $("camHist").innerHTML = `<div class="section-h"><div class="htoggle">
+      <button data-hm="events" class="${mode === "events" ? "on" : ""}">Events</button>
+      <button data-hm="timeline" class="${mode === "timeline" ? "on" : ""}">Timeline</button></div>
+      <span style="font-size:13px;color:var(--on2)">${today} today · ${list.length} in 30 days${segs.length ? " · 24/7" : ""}</span></div><div id="camList"></div>`;
+  $("camHist").querySelectorAll("[data-hm]").forEach(b => b.onclick = () => { S.histMode = b.dataset.hm; historyBlock(list, pred); });
+  S.tl = null;
+  if (mode === "events"){ $("camList").innerHTML = groupByDay(list); bindEvRows($("camList")); observeThumbs($("camList")); }
+  else renderTimeline(pred);
+}
+function renderTimeline(pred){
+  const segs = S.segs.filter(pred), clips = S.clips.filter(pred);
+  const days = [...new Set([...segs, ...clips].map(c => c.day))].sort().reverse().slice(0, 8);
+  if (!days.length){ $("camList").innerHTML = `<div class="empty">Nothing recorded yet.</div>`; return; }
+  if (!days.includes(S.tlDay)) S.tlDay = days[0];
+  const day = S.tlDay, d0 = parseDay(day).getTime(), isToday = day === dayKey(new Date());
+  const top = isToday ? Date.now() : d0 + 864e5;             // newest moment at the top
+  const H = Math.round((top - d0) / 1000 / TL_K), y = t => (top - t) / 1000 / TL_K;
+  const inDay = c => c.end > d0 && c.start < top;
+  const tl = S.tls.find(x => x.day === day && pred(x));
+  let html = `<div class="filters" style="margin:0 -16px 4px">${days.map(d => `<button class="fchip${d === day ? " on" : ""}" data-tld="${d}">${esc(dayLabel(d).replace(/day, /, "day "))}</button>`).join("")}
+    ${tl ? `<button class="fchip" id="tlLapse">${ic("speed",18)} Day in 1 minute</button>` : ""}</div>
+    <div class="tl" id="tl"><div class="tl-line" id="tlLine"><b id="tlTime"></b></div><div class="tl-in" id="tlIn" style="height:${H}px">`;
+  for (let h = Math.floor((top - d0) / 36e5); h >= 0; h--){ const t = d0 + h * 36e5; if (t > top) continue;
+    html += `<div class="tl-hr" style="top:${y(t)}px"><span>${new Date(t).toLocaleTimeString([], {hour:"numeric"})}</span></div>`; }
+  for (const c of segs.filter(inDay)) html += `<div class="tl-seg" style="top:${Math.max(0, y(c.end))}px;height:${Math.max(2, (c.end - c.start) / 1000 / TL_K)}px"></div>`;
+  let lastY = -99;
+  for (const c of clips.filter(inDay).reverse()){
+    const yy = y(c.start); html += `<div class="tl-ev ${c.trigger === "person" ? "person" : "motion"}" style="top:${Math.max(0, y(c.end))}px;height:${Math.max(4, (c.end - c.start) / 1000 / TL_K)}px"></div>`;
+    if (yy - lastY > 46){ lastY = yy; html += `<button class="tl-lab" style="top:${yy}px" data-tlclip="${c.id}"><span class="th" data-id="${c.id}"></span><span><b>${fmtShort(c.start)}</b> ${typeChip(c.trigger)}${c.tags.map(t => ` <span class="chip tag">${esc(t)}</span>`).join("")}</span></button>`; }
+  }
+  if (!segs.some(inDay) && !clips.some(inDay)) html += `<div class="tl-empty" style="top:40px">No recordings this day</div>`;
+  html += `</div></div>`;
+  $("camList").innerHTML = html;
+  observeThumbs($("camList"));
+  $("camList").querySelectorAll("[data-tld]").forEach(b => b.onclick = () => { S.tlDay = b.dataset.tld; renderTimeline(pred); $("main").scrollTop = 0; });
+  if ($("tlLapse")) $("tlLapse").onclick = () => { S.tl = null; play(tl); };
+  $("camList").querySelectorAll("[data-tlclip]").forEach(b => b.onclick = () => { const c = S.clips.find(x => x.id === b.dataset.tlclip); if (c) tlSeek(c.start.getTime() + 1000, true); });
+  S.tl = {pred, segs:segs.filter(inDay), clips:clips.filter(inDay), top, d0, userAt:0, prog:false};
+  placeLine();
+  tlShowTime();
+}
+function placeLine(){
+  const p = $("player"), line = $("tlLine"); if (!line) return;
+  const ph = p && !p.classList.contains("hidden") ? p.getBoundingClientRect().height : 0;
+  line.style.top = (ph + 14) + "px";
+}
+function tlTimeAtLine(){
+  const tl = S.tl, inner = $("tlIn"), line = $("tlLine"); if (!tl || !inner || !line) return null;
+  const yy = line.getBoundingClientRect().top - inner.getBoundingClientRect().top;
+  return Math.min(tl.top, Math.max(tl.d0, tl.top - yy * TL_K * 1000));
+}
+function tlShowTime(){ const t = tlTimeAtLine(); if (t != null && $("tlTime")) $("tlTime").textContent = new Date(t).toLocaleTimeString([], {hour:"numeric", minute:"2-digit", second:"2-digit"}); }
+function tlScrollTo(t){
+  const tl = S.tl, inner = $("tlIn"), line = $("tlLine"); if (!tl || !inner || !line) return;
+  const want = (tl.top - t) / 1000 / TL_K, have = line.getBoundingClientRect().top - inner.getBoundingClientRect().top;
+  tl.prog = true; $("main").scrollTop += want - have; tlShowTime();
+  requestAnimationFrame(() => { tl.prog = false; });
+}
+function tlFind(t){
+  const tl = S.tl; if (!tl) return null;
+  return tl.segs.find(c => c.start <= t && c.end > t) || tl.clips.find(c => c.start <= t && c.end > t) || null;
+}
+function tlSeek(t, scroll){
+  const c = tlFind(t);
+  if (scroll) tlScrollTo(t);
+  if (!c){ video.pause(); pmsg(`<div>No recording at ${new Date(t).toLocaleTimeString([], {hour:"numeric", minute:"2-digit"})}</div>`); return; }
+  const at = Math.max(0, (t - c.start) / 1000);
+  if (S.cur && S.cur.id === c.id && video.src){ pmsg(""); video.currentTime = at; video.play().catch(() => {}); }
+  else { const keep = S.tl; play(c, at).then(() => { S.tl = keep; }); }
+}
+let tlTimer;
+$("main").addEventListener("scroll", () => {
+  const tl = S.tl; if (!tl || !$("tlIn")) return;
+  tlShowTime(); if (tl.prog) return;
+  tl.userAt = Date.now(); clearTimeout(tlTimer);
+  tlTimer = setTimeout(() => { const t = tlTimeAtLine(); if (t != null) tlSeek(t, false); }, 220);
+}, {passive:true});
+window.addEventListener("resize", placeLine);
+video.addEventListener("timeupdate", () => {
+  const tl = S.tl; if (!tl || !S.cur || video.paused || Date.now() - tl.userAt < 1500) return;
+  tlScrollTo(S.cur.start.getTime() + video.currentTime * 1000);
+});
+function tlNext(){
+  const tl = S.tl, t = S.cur ? S.cur.end.getTime() : 0;
+  const n = [...tl.segs, ...tl.clips].filter(c => c.start >= t - 2000 && c.id !== S.cur.id).sort((a, b) => a.start - b.start)[0];
+  if (n) tlSeek(n.start.getTime() + 500, true);
 }
 
 /* ===================================================================== PLACE PAGE */
@@ -739,20 +868,20 @@ function renderPlace(){
   v.innerHTML = `<div class="pslot sticky-player" id="camSlot"></div><div class="pinfo hidden" id="camInfo"></div>
     <div class="downrow" style="margin-top:8px">${ic(cam ? "cam" : "battery",20)}<span style="flex:1">${cam ? "Camera here: <b>" + esc(disp(cam)) + "</b>" : "No camera is here right now"}
       ${placePaused(p) ? " · <b>Paused</b>" : ""}</span><button class="pill" id="plMount">Change</button></div>
-    <div class="section-h"><h3>History</h3><span style="font-size:13px;color:var(--on2)">${today.length} today · ${list.length} in 30 days</span></div>
-    <div id="camList">${groupByDay(list)}</div>`;
+    <div id="camHist"></div>`;
   $("camTitleEdit") && $("camTitleEdit").remove();
   if (S.mine){ const b = document.createElement("button"); b.className = "iconbtn"; b.id = "camTitleEdit"; b.innerHTML = ic("set");
     b.setAttribute("aria-label", "Place settings"); b.onclick = () => placeSheet(pid); $("title").after(b); }
   $("plMount").onclick = () => mountSheet(cam, pid);
-  bindEvRows(v); observeThumbs(v);
   mountPlayer($("camSlot"), $("camInfo"));
+  historyBlock(list, c => c.place === pid);
   const l = list[0];
   showPoster(l, [
     ...(cam && (CONFIG.DEVICE_ACCESS_PROJECT || DEMO) ? [`<button class="pill primary" id="pLive">${ic("live",20)} Watch live</button>`] : []),
     ...(l ? [`<button class="pill" id="pLatest">${ic("play",20)} Latest event</button>`] : []),
   ]);
   if ($("pLive")) $("pLive").onclick = () => openLive(cam);
+  placeLine();
   if ($("pLatest")) $("pLatest").onclick = () => play(l);
 }
 
@@ -796,6 +925,9 @@ function placeSheet(pid){
     <div class="pics" id="psPics">${refs.map(r => `<div class="pic" data-img="${esc(r.id)}"><span class="b">${r.night ? "Night" : "Day"}${r.auto ? " · learned" : ""}</span>
       <button class="x" data-drop="${esc(r.id)}" aria-label="Remove picture">${ic("close",16)}</button></div>`).join("")}
       <button class="pic" id="psAdd" style="background:var(--s2);display:grid;place-items:center;color:var(--primary)">${ic("plus")}</button></div>
+    <div class="field" style="margin-bottom:6px"><span>Camera power here</span></div>
+    <div class="seg">${[[false,"Battery: record motion only"],[true,"Plugged in: record 24/7"]].map(([k, l]) => `<button class="fchip${!!p.power === k ? " on" : ""}" data-pw="${k}">${l}</button>`).join("")}</div>
+    <p class="s" style="margin-top:-6px">24/7 footage is kept 7 days. Motion clips still get saved for 30 days, and start 1 minute before the motion.</p>
     <div class="field" style="margin-bottom:6px"><span>Recording ${pauseLbl ? "· " + esc(pauseLbl) : ""}</span></div>
     <div class="seg">${[["", placePaused(p) ? "Resume now" : "On"],["1h","Pause 1 hour"],["morning","Pause until 7 am"],["manual","Pause until I resume"]].map(([k, l]) => `<button class="fchip${(!k && !placePaused(p)) ? " on" : ""}" data-pause="${k}">${l}</button>`).join("")}</div>
     <div class="field" style="margin-bottom:6px"><span>Phone alerts</span></div>
@@ -806,7 +938,8 @@ function placeSheet(pid){
     <div class="seg">${[[true,"Alerts make a sound"],[false,"Silent alerts"]].map(([k, l]) => `<button class="fchip${(p.sound !== false) === k ? " on" : ""}" data-snd="${k}">${l}</button>`).join("")}</div>
     <div class="row"><button class="pill" id="psDel" style="margin-right:auto;color:var(--danger)">Remove place</button><button class="pill" data-close>Cancel</button><button class="pill primary" id="psOk">Save</button></div>`);
   paintPics(w);
-  let mode = a.mode || "always", sound = p.sound !== false, pause = null;
+  let mode = a.mode || "always", sound = p.sound !== false, pause = null, power = !!p.power;
+  w.querySelectorAll("[data-pw]").forEach(b => b.onclick = () => { power = b.dataset.pw === "true"; w.querySelectorAll("[data-pw]").forEach(x => x.classList.toggle("on", x === b)); });
   w.querySelectorAll("[data-am]").forEach(b => b.onclick = () => { mode = b.dataset.am; w.querySelectorAll("[data-am]").forEach(x => x.classList.toggle("on", x === b)); $("psHours").classList.toggle("hidden", mode !== "schedule"); });
   w.querySelectorAll("[data-snd]").forEach(b => b.onclick = () => { sound = b.dataset.snd === "true"; w.querySelectorAll("[data-snd]").forEach(x => x.classList.toggle("on", x === b)); });
   w.querySelectorAll("[data-pause]").forEach(b => b.onclick = () => { pause = b.dataset.pause; w.querySelectorAll("[data-pause]").forEach(x => x.classList.toggle("on", x === b)); });
@@ -816,7 +949,7 @@ function placeSheet(pid){
   $("psDel").onclick = async () => { if (!confirmInline($("psDel"), "Tap again to remove")) return;
     S.places = S.places.filter(x => x.id !== pid); await saveSettings().catch(() => {}); closeSheet(); go("cameras"); toast("Place removed"); };
   const saveSheet = async (done = true) => {
-    const q = {...p, name: $("psName").value.trim() || p.name, sound, alerts:{mode, from:$("psFrom").value, to:$("psTo").value}};
+    const q = {...p, name: $("psName").value.trim() || p.name, sound, power, alerts:{mode, from:$("psFrom").value, to:$("psTo").value}};
     if (pause !== null){ q.paused = pause === "manual"; q.pauseUntil = "";
       if (pause === "1h") q.pauseUntil = new Date(Date.now() + 36e5).toISOString();
       if (pause === "morning"){ const d = new Date(); if (d.getHours() >= 7) d.setDate(d.getDate() + 1); d.setHours(7, 0, 0, 0); q.pauseUntil = d.toISOString(); } }
@@ -936,7 +1069,7 @@ function evRow(c){
     <span class="t2">${esc(label(c))}${label(c) !== disp(c.cam) ? " · " + esc(disp(c.cam)) : ""}${c.zones ? " · " + esc(c.zones.replace(/,/g, ", ")) : ""}</span></span>
     ${c.keep ? `<span class="star">${ic("starF",18)}</span>` : "<span></span>"}</button>`;
 }
-function bindEvRows(root){ root.querySelectorAll("[data-clip]").forEach(b => b.onclick = () => {
+function bindEvRows(root){ root.querySelectorAll("[data-clip]").forEach(b => b.onclick = () => { S.tl = null;
   const c = S.clips.find(x => x.id === b.dataset.clip); if (!c) return;
   if (S.view === "cameras"){ go("history"); }
   if (S.view === "history"){ $("histSlot").classList.remove("hidden"); mountPlayer($("histSlot"), $("histInfo")); }
@@ -1028,7 +1161,7 @@ function showPoster(c, btns){
 }
 function stopPlayback(){
   video.pause(); if (S.live.on) closeLive(); if (S.grid) exitGrid();
-  S.cur = null; document.body.classList.remove("watching");
+  S.cur = null; S.tl = null; document.body.classList.remove("watching");
   if (S.info){ S.info.innerHTML = ""; S.info.classList.add("hidden"); S.info = null; }
   $("player").classList.add("hidden"); document.body.append($("player"));
   $("camTitleEdit") && $("camTitleEdit").remove();
@@ -1124,7 +1257,7 @@ video.addEventListener("timeupdate", () => {
 });
 video.addEventListener("play", () => { $("pPlay").innerHTML = ic("pause"); showControls(); if (S.grid) syncGrid(); });
 video.addEventListener("pause", () => { $("pPlay").innerHTML = ic("play"); showControls(); if (S.grid) syncGrid(); });
-video.addEventListener("ended", () => { if (store.get("auto", true)){ const list = neighbours(), i = list.findIndex(c => c.id === S.cur.id); if (list[i+1]) play(list[i+1]); } });
+video.addEventListener("ended", () => { if (S.tl) return tlNext(); if (store.get("auto", true)){ const list = neighbours(), i = list.findIndex(c => c.id === S.cur.id); if (list[i+1]) play(list[i+1]); } });
 video.addEventListener("volumechange", () => { $("pMute").innerHTML = ic(video.muted ? "mute" : "vol"); store.set("muted", video.muted); });
 video.muted = store.get("muted", false); $("pMute").innerHTML = ic(video.muted ? "mute" : "vol");
 function fullscreen(){
@@ -1387,7 +1520,7 @@ async function renderSettings(){
     ${DEMO ? "" : `<button class="set" id="sOut">${ic("out")}<div class="tx"><b>Sign out</b></div></button>`}</div>
   ${owner ? `<div class="set-group"><h4>Places</h4>
     ${S.places.map(p => `<button class="set" data-pl="${p.id}">${ic("pin")}<div class="tx"><b>${esc(p.name)}</b>
-      <span>${camAt(p.id) ? esc(disp(camAt(p.id))) : "No camera"} · ${(S.state.refs[p.id] || []).length} picture(s)${placePaused(p) ? " · paused" : ""}${(p.alerts || {}).mode === "off" ? " · alerts off" : (p.alerts || {}).mode === "schedule" ? " · alerts " + p.alerts.from + "–" + p.alerts.to : ""}${p.sound === false ? " · silent" : ""}</span></div>${ic("edit")}</button>`).join("")}
+      <span>${camAt(p.id) ? esc(disp(camAt(p.id))) : "No camera"} · ${(S.state.refs[p.id] || []).length} picture(s)${placePaused(p) ? " · paused" : ""}${(p.alerts || {}).mode === "off" ? " · alerts off" : (p.alerts || {}).mode === "schedule" ? " · alerts " + p.alerts.from + "–" + p.alerts.to : ""}${p.sound === false ? " · silent" : ""}${p.power ? " · 24/7" : ""}</span></div>${ic("edit")}</button>`).join("")}
     <button class="set" id="sPlaces">${ic(hasPlaces() ? "edit" : "plus")}<div class="tx"><b>${hasPlaces() ? "Rename or add places" : "Set up places"}</b><span>Recordings follow the place, whichever camera is there</span></div></button>
     ${hasPlaces() ? `<button class="set" id="sMount">${ic("cam")}<div class="tx"><b>I just mounted a camera</b></div></button>` : ""}</div>` : ""}
   <div class="set-group"><h4>Cameras</h4>
@@ -1526,7 +1659,7 @@ $("installBtn").onclick = doInstall;
 
 /* ===================================================================== START-UP */
 async function refresh(){
-  try{ await Promise.all([loadSettings(), loadState()]); S.clips = (await loadClips()).sort((a, b) => a.start - b.start); }
+  try{ await Promise.all([loadSettings(), loadState(), loadFootage()]); S.clips = (await loadClips()).sort((a, b) => a.start - b.start); }
   catch(e){ toast("Couldn't load recordings: " + e.message); return; }
   S.mine = DEMO || S.clips.length === 0 || S.clips.some(c => c.mine);
   // every camera the recorder knows about, even ones that haven't recorded anything yet

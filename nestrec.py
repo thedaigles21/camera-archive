@@ -367,6 +367,7 @@ class CameraRecorder:
         self.end_at = 0.0         # keep recording until this time
         self.failures = 0
         self.retry_after = 0.0
+        self.cont = None          # ContinuousRecorder while this camera records 24/7
 
     # called from the event thread
     def trigger(self, kind, zones=()):
@@ -380,6 +381,10 @@ class CameraRecorder:
                 log.info("[%s] %s ignored - %s is paused", self.name, kind, pl.place_name(pid))
                 return
         with self.lock:
+            if self.cont:                         # 24/7: cut the clip out of the footage
+                self.alert(self.name, kind, zones)
+                self.cont.event(kind, zones)
+                return
             if self.checking or (pl and pl.enabled and not self.clip and
                                  time.time() - pl.last_probe.get(self.name, 0) > 600):
                 self.held.append((kind, tuple(zones)))      # sent once we know where it is
@@ -400,6 +405,9 @@ class CameraRecorder:
     # called every second from the main loop
     def tick(self):
         with self.lock:
+            if self.cont:
+                self.cont.poll()
+                return
             now = time.time()
             if not self.clip:
                 if self.end_at > now and now >= self.retry_after:
@@ -553,9 +561,384 @@ class CameraRecorder:
 
     def shutdown(self):
         with self.lock:
+            if self.cont:
+                self.cont.stop()
             if self.clip:
                 self._stop_ffmpeg()
                 self._finish()
+
+
+# --------------------------------------------------------------------------- 24/7 recording
+#
+# Plugged-in cameras can stream nonstop (tested: Google renews the stream every ~5 min
+# with a ~1 s blip). For a camera at a place marked "has power" in the app:
+#   * ffmpeg writes the stream into 1-minute pieces on the recorder's disk
+#   * every 10 minutes the pieces are joined and uploaded ("24/7" footage, kept 7 days)
+#   * motion events cut a clip out of the pieces, starting 1 minute BEFORE the motion
+#     (kept 30 days like any clip)
+#   * one picture a minute is saved for the daily time-lapse
+#   * every ~20 s a picture is checked for people/cars/animals, so even a camera whose
+#     Google motion events never arrive still gets clips
+
+SEG_FMT = "%Y%m%d-%H%M%S"
+
+
+class ContinuousRecorder:
+    CHUNK = 600
+
+    def __init__(self, cfg, rec, upload_q, places, detector):
+        self.cfg, self.rec, self.upload_q, self.places, self.det = cfg, rec, upload_q, places, detector
+        self.name = rec.name
+        self.dir = os.path.join(cfg["work_dir"], "cont", slug(self.name))
+        os.makedirs(self.dir, exist_ok=True)
+        self.tl_dir = os.path.join(cfg["work_dir"], "timelapse", slug(self.name))
+        self.proc = None
+        self.failures = 0
+        self.retry_after = 0.0
+        self.windows = []            # motion windows: {"a","b","kinds","zones","seen"}
+        self.done_chunks = set()
+        self.last_probe = 0.0
+        self.last_tl = 0.0
+        self.last_seg_checked = ""
+        self.prev_dets = []
+        self.lead = int(cfg.get("lead_in_seconds", 60))
+        self.started = 0.0
+
+    # ---------------------------------------------------------------- stream
+    @property
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self):
+        if self.running or time.time() < self.retry_after:
+            return
+        cmd = [self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y",
+               "-rtsp_transport", "tcp", "-timeout", "15000000",
+               "-i", self.rec.go2rtc.rtsp_url(self.rec.device_id),
+               "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "48k",
+               "-f", "segment", "-segment_time", "60", "-segment_atclocktime", "1",
+               "-reset_timestamps", "1", "-strftime", "1", "-segment_format", "mp4",
+               os.path.join(self.dir, SEG_FMT + ".mp4")]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE)
+        self.started = time.time()
+        log.info("[%s] 24/7 recording on", self.name)
+
+    def stop(self, flush=True):
+        if self.proc:
+            try:
+                self.proc.stdin.write(b"q"); self.proc.stdin.flush(); self.proc.wait(15)
+            except Exception:
+                self.proc.kill(); self.proc.wait()
+            self.proc = None
+            log.info("[%s] 24/7 recording off", self.name)
+        if flush:
+            now = time.time()
+            for w in self.windows:
+                w["b"] = min(w["b"], now)
+            self.poll(final=True)
+
+    # ---------------------------------------------------------------- pieces on disk
+    def segments(self):
+        """[(start_epoch, path)] of finished 1-minute pieces, oldest first."""
+        out = []
+        for f in sorted(os.listdir(self.dir)):
+            if not f.endswith(".mp4"):
+                continue
+            try:
+                t = time.mktime(time.strptime(f[:-4], SEG_FMT))
+            except ValueError:
+                continue
+            out.append((t, os.path.join(self.dir, f)))
+        if self.running and out:
+            out = out[:-1]                 # newest is still being written
+        return out
+
+    def event(self, kind, zones=(), seen=False):
+        now = time.time()
+        post = self.cfg["post_motion_seconds"]
+        for w in self.windows:
+            if now - self.lead <= w["b"]:          # overlaps / continues an open window
+                w["b"] = max(w["b"], now + post)
+                w["kinds"].add(kind); w["zones"].update(zones); w["seen"] &= seen
+                return
+        self.windows.append({"a": now - self.lead, "first": now, "b": now + post, "kinds": {kind},
+                             "zones": set(zones), "seen": seen})
+        log.info("[%s] %s - clip from %ds before (24/7)", self.name, kind, self.lead)
+
+    # ---------------------------------------------------------------- the 1-second loop
+    def poll(self, final=False):
+        now = time.time()
+        if not final and not self.running:
+            if self.proc is not None:
+                err = (self.proc.stderr.read() or b"")[-300:].decode(errors="replace") if self.proc.stderr else ""
+                self.failures += 1
+                self.retry_after = now + min(5 * self.failures, 60)
+                log.warning("[%s] 24/7 stream stopped (%s) - reconnecting", self.name, err.strip())
+                self.proc = None
+            self.start()
+        elif self.running and now - self.started > 120:
+            self.failures = 0
+        segs = self.segments()
+        if not segs:
+            return
+        last_end = segs[-1][0] + 60 if self.running else now + 1
+        # 1. motion clips, cut once the footage they need exists (max 10 min each)
+        for w in list(self.windows):
+            if w["b"] - w["a"] > 600:
+                part = dict(w, b=w["a"] + 600, kinds=set(w["kinds"]), zones=set(w["zones"]))
+                w["a"] += 600
+                self._cut(part, segs)
+            elif w["b"] <= last_end or final:
+                self.windows.remove(w)
+                self._cut(w, segs)
+        # 2. 10-minute footage files
+        need_from = min([w["a"] for w in self.windows] + [now])
+        groups = {}
+        for t, p in segs:
+            groups.setdefault(int(t // self.CHUNK * self.CHUNK), []).append((t, p))
+        for b, items in sorted(groups.items()):
+            if b in self.done_chunks:
+                continue
+            if b + self.CHUNK + 5 > last_end and not final:
+                continue                           # chunk not complete yet
+            self._chunk(b, items)
+            self.done_chunks.add(b)
+        # 3. tidy pieces that are uploaded and no longer needed for a clip
+        for t, p in segs:
+            chunk = int(t // self.CHUNK * self.CHUNK)
+            if chunk in self.done_chunks and t + 60 < need_from - 5 and now - t > 15 * 60:
+                os.remove(p)
+        # 4. pictures: time-lapse, where-am-I, people/cars/animals
+        newest = segs[-1]
+        if newest[1] != self.last_seg_checked:
+            self.last_seg_checked = newest[1]
+            threading.Thread(target=_safe, args=(self._look, newest), daemon=True).start()
+
+    # ---------------------------------------------------------------- outputs
+    def _concat(self, items, out, ss=None, dur=None):
+        lst = out + ".txt"
+        with open(lst, "w") as f:
+            for _, p in items:
+                f.write(f"file '{p}'\n")
+        cmd = [self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y",
+               "-f", "concat", "-safe", "0"]
+        if ss is not None:
+            cmd += ["-ss", f"{max(0, ss):.2f}"]
+        cmd += ["-i", lst]
+        if dur is not None:
+            cmd += ["-t", f"{dur:.2f}"]
+        cmd += ["-c", "copy", "-movflags", "+faststart", out]
+        r = subprocess.run(cmd, capture_output=True)
+        os.remove(lst)
+        return r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 50_000
+
+    def _chunk(self, b, items):
+        start = dt.datetime.fromtimestamp(items[0][0]).astimezone()
+        end = dt.datetime.fromtimestamp(items[-1][0] + 60).astimezone()
+        out = os.path.join(self.cfg["work_dir"], "rec", f"{start:%H-%M-%S}_{slug(self.name)}_247.mp4")
+        if not self._concat(items, out):
+            log.warning("[%s] couldn't join 24/7 pieces for %s", self.name, start)
+            return
+        pid = self.places.where(self.name)[0] if self.places else ""
+        job = {"kind": "segment", "video": out, "camera": self.name, "start": start.isoformat(timespec="seconds"),
+               "end": end.isoformat(timespec="seconds"), "day": start.strftime("%Y-%m-%d"),
+               "place": pid or "", "name": f"{start:%H-%M}_24-7.mp4"}
+        with open(out[:-4] + ".json", "w") as f:
+            json.dump(job, f)
+        self.upload_q.put(out[:-4] + ".json")
+
+    def _cut(self, w, segs):
+        items = [(t, p) for t, p in segs if t + 60 > w["a"] and t < w["b"]]
+        if not items:
+            log.warning("[%s] no 24/7 footage for a %s event", self.name, "/".join(w["kinds"]))
+            return
+        a = max(w["a"], items[0][0])
+        start = dt.datetime.fromtimestamp(a).astimezone()
+        b = min(w["b"], items[-1][0] + 60)
+        out = os.path.join(self.cfg["work_dir"], "rec", f"{start:%H-%M-%S}_{slug(self.name)}_{uuid.uuid4().hex[:6]}.mp4")
+        if not self._concat(items, out, ss=a - items[0][0], dur=b - a):
+            log.warning("[%s] couldn't cut event clip", self.name)
+            return
+        thumb = out[:-4] + ".jpg"
+        at = max(0.0, min(self.lead, b - a - 1) + 1)
+        for seek in (f"{at:.1f}", "0"):
+            subprocess.run([self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y", "-ss", seek,
+                            "-i", out, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", thumb],
+                           capture_output=True)
+            if os.path.exists(thumb) and os.path.getsize(thumb) > 0:
+                break
+        kinds = w["kinds"]
+        trig = "person" if "person" in kinds else "motion"
+        tags = sorted(k for k in kinds if k not in ("person", "motion"))
+        job = {"video": out, "thumb": thumb if os.path.exists(thumb) else None, "camera": self.name,
+               "device_id": self.rec.device_id, "start": start.isoformat(timespec="seconds"),
+               "end": dt.datetime.fromtimestamp(b).astimezone().isoformat(timespec="seconds"),
+               "day": start.strftime("%Y-%m-%d"), "trigger": trig,
+               "zones": ",".join(sorted(w["zones"]))[:80], "tags": ",".join(tags),
+               "lead": str(int(max(0, w.get("first", w["a"] + self.lead) - a))),
+               "place": (self.places.where(self.name)[0] if self.places else "") or "",
+               "seen": "1" if w.get("seen") else "",
+               "name": f"{start:%H-%M-%S}_{trig}.mp4"}
+        with open(out[:-4] + ".json", "w") as f:
+            json.dump(job, f)
+        self.upload_q.put(out[:-4] + ".json")
+        log.info("[%s] saved clip %.0fs (with %ds before the motion)", self.name, b - a, self.lead)
+
+    def _look(self, seg):
+        """Pictures from the newest finished minute."""
+        t, path = seg
+        now = time.time()
+        # one picture a minute for the time-lapse, with the time stamped on it
+        day = time.strftime("%Y-%m-%d", time.localtime(t))
+        d = os.path.join(self.tl_dir, day)
+        os.makedirs(d, exist_ok=True)
+        stamp = time.strftime("%H\\:%M", time.localtime(t))
+        font = f"fontfile={FONT}:" if os.path.exists(FONT) else ""
+        subprocess.run([self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y", "-ss", "1",
+                        "-i", path, "-frames:v", "1",
+                        "-vf", f"drawtext={font}text='{stamp}':x=w-tw-10:y=h-th-10:fontsize=h/16:"
+                               f"fontcolor=white:box=1:boxcolor=black@0.5:boxborderw=4",
+                        "-q:v", "4", os.path.join(d, time.strftime("%H%M", time.localtime(t)) + ".jpg")],
+                       capture_output=True)
+        # where am I? (every 30 min)
+        if self.places and self.places.enabled and now - self.last_probe > 1800:
+            self.last_probe = now
+            jpg = os.path.join(d, time.strftime("%H%M", time.localtime(t)) + ".jpg")
+            raw = os.path.join(self.cfg["work_dir"], "places", f"probe_{slug(self.name)}.jpg")
+            subprocess.run([self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y", "-ss", "1",
+                            "-i", path, "-frames:v", "1", "-vf", "scale=480:-2", raw], capture_output=True)
+            if os.path.exists(raw):
+                self.places.check(self.name, raw, "start")
+        # people / cars / animals, a few times per minute
+        if self.det and self.det.ok:
+            found = set()
+            boxes = []
+            for ss in (5, 25, 45):
+                img = os.path.join(self.dir, "look.jpg")
+                r = subprocess.run([self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y",
+                                    "-ss", str(ss), "-i", path, "-frames:v", "1", img], capture_output=True)
+                if r.returncode or not os.path.exists(img):
+                    continue
+                for label, box in self.det.detect(img):
+                    boxes.append((label, box))
+            new = [(l, b) for l, b in boxes if not any(l == pl and _iou(b, pb) > 0.5 for pl, pb in self.prev_dets)]
+            self.prev_dets = boxes
+            for label, _ in new:
+                found.add(label)
+            if found:
+                kind = "person" if "person" in found else "motion"
+                log.info("[%s] spotted %s", self.name, ", ".join(sorted(found)))
+                with self.rec.lock:
+                    self.event(kind, (), seen=True)
+                    for w in self.windows:
+                        w["kinds"].update(found - {"person"})
+
+
+def _iou(a, b):
+    ax1, ay1, ax2, ay2 = a; bx1, by1, bx2, by2 = b
+    ix = max(0, min(ax2, bx2) - max(ax1, bx1)); iy = max(0, min(ay2, by2) - max(ay1, by1))
+    inter = ix * iy
+    u = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
+    return inter / u if u > 0 else 0
+
+
+# --------------------------------------------------------------------------- people / cars / animals
+#
+# A small, free object detector (MobileNet-SSD trained on COCO) run with OpenCV on the
+# recorder itself - nothing leaves your account. It tags clips "car" or "animal".
+# (There's no free model that reliably spots parcels, so no "package" tag.)
+
+COCO_TAGS = {1: "person", 2: "car", 3: "car", 4: "car", 6: "car", 8: "car",
+             16: "animal", 17: "animal", 18: "animal", 19: "animal", 20: "animal", 21: "animal",
+             22: "animal", 23: "animal", 24: "animal", 25: "animal"}
+MODEL_DIR = os.path.join(HERE, "model")
+
+
+class Detector:
+    def __init__(self, cfg):
+        self.ok = False
+        self.lock = threading.Lock()
+        self.min_conf = float(cfg.get("detect_confidence", 0.55))
+        pb = os.path.join(MODEL_DIR, "frozen_inference_graph.pb")
+        txt = os.path.join(MODEL_DIR, "ssd_mobilenet_v1_coco.pbtxt")
+        if not (os.path.exists(pb) and os.path.exists(txt)):
+            log.info("detector: model not installed - no car/animal tags")
+            return
+        try:
+            import cv2
+            self.cv2 = cv2
+            self.net = cv2.dnn.readNetFromTensorflow(pb, txt)
+            self.ok = True
+            log.info("detector: ready (people, cars, animals)")
+        except Exception as e:
+            log.warning("detector: can't load (%s) - no car/animal tags", e)
+
+    def detect(self, image_path):
+        """-> [(label, (x1,y1,x2,y2) as fractions)]"""
+        if not self.ok:
+            return []
+        img = self.cv2.imread(image_path)
+        if img is None:
+            return []
+        with self.lock:
+            self.net.setInput(self.cv2.dnn.blobFromImage(img, size=(300, 300), swapRB=True))
+            out = self.net.forward()
+        found = []
+        for d in out[0, 0]:
+            conf, cls = float(d[2]), int(d[1])
+            if conf >= self.min_conf and cls in COCO_TAGS:
+                x1, y1, x2, y2 = (float(v) for v in d[3:7])
+                if (x2 - x1) * (y2 - y1) < 0.002:        # specks
+                    continue
+                found.append((COCO_TAGS[cls], (x1, y1, x2, y2)))
+        return found
+
+    def tags_for_clip(self, cfg, video, seconds):
+        """Look at a few frames of a clip -> set of tags (car/animal/person)."""
+        if not self.ok:
+            return set()
+        tags = set()
+        img = video[:-4] + "_det.jpg"
+        for frac in (0.2, 0.4, 0.6, 0.8):
+            subprocess.run([cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y", "-ss",
+                            f"{max(0, seconds * frac):.1f}", "-i", video, "-frames:v", "1", img],
+                           capture_output=True)
+            if os.path.exists(img):
+                tags.update(l for l, _ in self.detect(img))
+        if os.path.exists(img):
+            os.remove(img)
+        return tags
+
+
+def make_timelapses(cfg, upload_q):
+    """After midnight: yesterday's one-picture-a-minute -> a ~1 minute video per camera."""
+    base = os.path.join(cfg["work_dir"], "timelapse")
+    if not os.path.isdir(base):
+        return
+    today = local_now(cfg).strftime("%Y-%m-%d")
+    for cam_slug in os.listdir(base):
+        for day in sorted(os.listdir(os.path.join(base, cam_slug))):
+            d = os.path.join(base, cam_slug, day)
+            if day >= today or not os.path.isdir(d):
+                continue
+            frames = sorted(f for f in os.listdir(d) if f.endswith(".jpg"))
+            cam = next((c for c in cfg["cameras"].values() if slug(c) == cam_slug), cam_slug)
+            if len(frames) >= 30:
+                out = os.path.join(cfg["work_dir"], "rec", f"timelapse_{cam_slug}_{day}.mp4")
+                r = subprocess.run(["nice", "-n", "15", cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error",
+                                    "-y", "-framerate", "24", "-pattern_type", "glob", "-i", os.path.join(d, "*.jpg"),
+                                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p",
+                                    "-movflags", "+faststart", out], capture_output=True)
+                if r.returncode == 0 and os.path.exists(out):
+                    job = {"kind": "timelapse", "video": out, "camera": cam, "day": day,
+                           "start": f"{day}T00:00:00", "end": f"{day}T23:59:59",
+                           "name": f"{day} time-lapse.mp4"}
+                    with open(out[:-4] + ".json", "w") as f:
+                        json.dump(job, f)
+                    upload_q.put(out[:-4] + ".json")
+                    log.info("[%s] time-lapse for %s: %d pictures", cam, day, len(frames))
+            shutil.rmtree(d, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------- places
@@ -1139,10 +1522,11 @@ class Drive:
 
 
 class Uploader(threading.Thread):
-    def __init__(self, cfg, drive, q, stop, places=None):
+    def __init__(self, cfg, drive, q, stop, places=None, detector=None):
         super().__init__(daemon=True, name="uploader")
         self.cfg, self.drive, self.q, self.stop = cfg, drive, q, stop
         self.places = places
+        self.det = detector
 
     def run(self):
         # pick up anything left over from a previous run
@@ -1175,6 +1559,16 @@ class Uploader(threading.Thread):
         cam = self.drive.folder(job["camera"], root, {"nestrec": "camera"})
         day = self.drive.folder(job["day"], cam, {"nestrec": "day", "day": job["day"]})
         base = {"camera": job["camera"], "start": job["start"], "day": job["day"]}
+        if job.get("kind") in ("segment", "timelapse"):
+            props = dict(base, nestrec=job["kind"], end=job["end"])
+            if job.get("place"):
+                props["place"] = job["place"]
+            self.drive.upload(job["video"], job["name"], day, "video/mp4", props)
+            for p in (job["video"], job_path):
+                if os.path.exists(p):
+                    os.remove(p)
+            log.info("uploaded %s %s/%s", job["kind"], job["camera"], job["name"])
+            return
         thumb_id = ""
         if job.get("thumb") and os.path.exists(job["thumb"]):
             thumb_id = self.drive.upload(job["thumb"], job["name"][:-4] + ".jpg", day,
@@ -1183,6 +1577,21 @@ class Uploader(threading.Thread):
                      thumb=thumb_id)
         if job.get("zones"):
             props["zones"] = job["zones"]
+        tags = set(filter(None, (job.get("tags") or "").split(",")))
+        if self.det and self.det.ok and "tagged" not in job:
+            try:
+                secs = (dt.datetime.fromisoformat(job["end"]) - dt.datetime.fromisoformat(job["start"])).total_seconds()
+                job["tagged"] = sorted(self.det.tags_for_clip(self.cfg, job["video"], secs))
+            except Exception:
+                log.exception("tagging failed")
+                job["tagged"] = []
+        tags.update(t for t in job.get("tagged", []) if t != "person")
+        if tags:
+            props["tags"] = ",".join(sorted(tags))
+        if job.get("lead"):
+            props["lead"] = str(job["lead"])
+        if job.get("seen"):
+            props["seen"] = "1"
         pl = self.places
         if pl and pl.enabled:
             if job.get("thumb") and os.path.exists(job["thumb"]) and not job.get("checked"):
@@ -1281,6 +1690,13 @@ def cleanup(cfg, drive):
                           f"and createdTime < '{stamp}' and trashed = false"):
             drive.delete(f["id"])
             removed += 1
+    keep247 = int(cfg.get("continuous_days", 7))
+    stamp247 = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=keep247)).strftime("%Y-%m-%dT%H:%M:%S")
+    for f in drive._q("appProperties has { key='nestrec' and value='segment' } "
+                      "and not appProperties has { key='keep' and value='1' } "
+                      f"and createdTime < '{stamp247}' and trashed = false"):
+        drive.delete(f["id"])
+        removed += 1
     log.info("cleanup: removed %d item(s) older than %s", removed, cutoff)
     return removed
 
@@ -1338,6 +1754,25 @@ def run(cfg):
             notifier.event(camera, kind, zones)
 
     recorders = {dev: CameraRecorder(cfg, dev, go2rtc, upload_q, places, alert) for dev in cfg["cameras"]}
+    detector = Detector(cfg)
+
+    def want_247(name):
+        if name in (cfg.get("continuous_cameras") or []):
+            return True
+        pid, _ = places.where(name)
+        p = places.place(pid) if pid else None
+        return bool(p and p.get("power") and not places.paused(pid))
+
+    def switch_247():
+        for r in recorders.values():
+            want = want_247(r.name)
+            with r.lock:
+                if want and not r.cont and not r.clip:
+                    r.cont = ContinuousRecorder(cfg, r, upload_q, places, detector)
+                    r.cont.start()
+                elif not want and r.cont:
+                    r.cont.stop()
+                    r.cont = None
     zone_cfg = cfg.get("zones") or {}
 
     def on_event(device_id, kind, zones):
@@ -1356,7 +1791,7 @@ def run(cfg):
             alert(rec.name, kind, zones)
 
     EventListener(cfg, nest_auth, on_event, stop).start()
-    Uploader(cfg, drive, upload_q, stop, places).start()
+    Uploader(cfg, drive, upload_q, stop, places, detector).start()
     threading.Thread(target=jobs_loop, args=(cfg, drive, stop), daemon=True, name="jobs").start()
 
     def handle_sig(*_):
@@ -1368,8 +1803,17 @@ def run(cfg):
              len(recorders), cfg["post_motion_seconds"], cfg["retention_days"])
     last_cleanup = 0
     last_names = 0
+    last_switch = 0
+    last_tl_day = ""
     while not stop.is_set():
         go2rtc.ensure()
+        if time.time() - last_switch > 30:
+            last_switch = time.time()
+            _safe(switch_247)
+        ln = local_now(cfg)
+        if ln.hour == 0 and ln.minute >= 15 and last_tl_day != ln.strftime("%Y-%m-%d"):
+            last_tl_day = ln.strftime("%Y-%m-%d")
+            threading.Thread(target=_safe, args=(make_timelapses, cfg, upload_q), daemon=True).start()
         for r in recorders.values():
             try:
                 r.tick()
