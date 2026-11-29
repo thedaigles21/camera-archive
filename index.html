@@ -479,15 +479,26 @@ function setToken(token, expiresIn, cameras){
   tellServiceWorker();
 }
 function needReconnect(){
+  // Google signs web apps out every hour. No question box: the next tap anywhere renews it.
   if (DEMO) return;
   $("reconnectBtn").classList.remove("hidden");
-  if (!S.reconnectShown){ S.reconnectShown = true;
-    sheet(`<h3>Still there?</h3><p class="s">Google signs web apps out every hour. One tap to carry on, no questions asked.</p>
-      <div class="row"><button class="pill" data-close>Later</button><button class="pill primary" id="reGo">Continue</button></div>`);
-    $("reGo").onclick = () => { closeSheet(); reconnect(); };
-  }
 }
-async function reconnect(){ try{ await getToken(""); S.reconnectShown = false; await refresh(); }catch{ toast("Sign-in cancelled"); } }
+// Renew on a tap: when the hour is up (or nearly up), the first tap quietly renews the
+// sign-in (a Google window may flash for a moment), then carries on with what was tapped.
+let renewing = false;
+document.addEventListener("click", e => {
+  if (DEMO || renewing || !S.tokenClient || !S.token) return;
+  const left = S.tokenExp - Date.now();
+  if (left > 10 * 60e3) return;
+  const target = e.target, expired = left <= 0;
+  if (expired){ e.preventDefault(); e.stopPropagation(); }
+  renewing = true;
+  getToken("").then(async () => {
+    renewing = false;
+    if (expired){ if (target && target.isConnected && target !== $("reconnectBtn")) target.click(); else await refresh(); }
+  }).catch(() => { renewing = false; });
+}, true);
+async function reconnect(){ try{ await getToken(""); await refresh(); }catch{ toast("Sign-in cancelled"); } }
 function tellServiceWorker(){
   if (!navigator.serviceWorker || !navigator.serviceWorker.controller) return;
   navigator.serviceWorker.controller.postMessage({type:"token", token:S.token, exp:S.tokenExp});
@@ -1528,12 +1539,12 @@ async function renderSettings(){
   <div class="set-group"><h4>Appearance</h4>
     <div class="set">${ic("theme")}<div class="tx"><b>Theme</b><span>Follows your phone unless you pick one</span></div></div>
     <div class="seg" style="margin:0 18px 14px">${[["auto","Phone setting"],["light","Light"],["dark","Dark"]].map(([k, l]) => `<button class="fchip${theme === k ? " on" : ""}" data-theme-pick="${k}">${l}</button>`).join("")}</div></div>
-  <div class="set-group"><h4>Phone alerts</h4>
-    ${owner && S.state.ntfy ? `<a class="set" href="ntfy://ntfy.sh/${encodeURIComponent(S.state.ntfy)}" style="color:inherit;text-decoration:none">${ic("bell")}<div class="tx"><b>Subscribe on this phone</b>
-      <span>Install the ntfy app, then tap here, or add the channel <code>${esc(S.state.ntfy)}</code> by hand. Keep this name private: anyone who has it can see your alerts.</span></div></a>
-    <div class="set">${ic("hist")}<div class="tx"><b>What you'll get</b><span>People (with a snapshot), a camera moving or being taken down, a camera gone quiet for 36 hours,
-      24/7 recording failing, Google Drive nearly full, and a summary every Sunday evening.</span></div></div>` :
-    `<div class="set">${ic("bell")}<div class="tx"><b>Phone alerts</b><span>${owner ? "Shown here once the recorder has checked in." : "Ask the owner to add you."}</span></div></div>`}</div>
+  ${owner && S.state.ntfy ? `<div class="set-group"><h4>Phone alerts</h4>
+    <a class="set" href="ntfy://ntfy.sh/${encodeURIComponent(S.state.ntfy)}" style="color:inherit;text-decoration:none">${ic("bell")}<div class="tx"><b>Subscribe on this phone</b>
+      <span>Install the ntfy app, then tap here, or add the channel <code>${esc(S.state.ntfy)}</code> by hand. Keep this name private.</span></div></a></div>` : ""}
+  ${owner && S.state.updated ? `<div class="set-group"><h4>Recorder</h4>
+    <div class="set">${ic("storage")}<div class="tx"><b>Last checked in ${esc(ago(new Date(S.state.updated)))}</b>
+      <span>Camera streaming: ${esc((S.state.go2rtc || {}).using || "preview build with the Nest fix")}${(S.state.go2rtc || {}).tested ? " · newest official release " + esc(S.state.go2rtc.tested) + " " + esc(S.state.go2rtc.result || "") : ""}</span></div></div></div>` : ""}
   ${owner ? `<div class="set-group"><h4>Guests</h4>
     <div id="guestList"><div class="set"><div class="tx"><span>Loading…</span></div></div></div>
     <button class="set" id="addGuest">${ic("person2")}<div class="tx"><b>Give someone temporary access</b><span>View-only, ends automatically</span></div></button></div>

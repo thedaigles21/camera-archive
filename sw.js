@@ -3,7 +3,7 @@
 //  2. streams recordings: <video src="media/FILE_ID"> is fetched from Google Drive with
 //     your sign-in added and seeking (Range) passed through, so clips start playing
 //     right away instead of downloading in full first.
-const CACHE = "camera-archive-v6";
+const CACHE = "camera-archive-v7";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 let token = null, tokenExp = 0;
 

@@ -325,11 +325,22 @@ class Go2rtc:
             f.write("\n".join(lines) + "\n")
         os.chmod(self.path, 0o600)
 
+    def binary(self):
+        """The go2rtc we run: an official release the updater has tested, else the one installed."""
+        try:
+            with open(os.path.join(self.cfg["work_dir"], "go2rtc_choice.json")) as f:
+                p = json.load(f).get("path")
+            if p and os.access(p, os.X_OK):
+                return p
+        except (OSError, ValueError):
+            pass
+        return self.cfg["go2rtc_path"]
+
     def start(self):
         if not self.cfg["manage_go2rtc"]:
             return
         self.write_config()
-        self.proc = subprocess.Popen([self.cfg["go2rtc_path"], "-config", self.path])
+        self.proc = subprocess.Popen([self.binary(), "-config", self.path])
         log.info("go2rtc started (pid %s)", self.proc.pid)
 
     def ensure(self):
@@ -1815,6 +1826,7 @@ def run(cfg):
     detector = Detector(cfg)
     by_name.update({r.name: r for r in recorders.values()})
     health = Health(cfg, drive, notifier, places, recorders)
+    updater = Go2rtcUpdater(cfg, go2rtc, recorders, places)
     places.health = health
     _safe(health.startup)
 
@@ -1886,7 +1898,8 @@ def run(cfg):
         if time.time() - last_cleanup > 3600:
             last_cleanup = time.time()
             threading.Thread(target=lambda: _safe(cleanup, cfg, drive), daemon=True).start()
-            threading.Thread(target=lambda: (_safe(health.drive_space), _safe(health.weekly)), daemon=True).start()
+            threading.Thread(target=lambda: (_safe(health.drive_space), _safe(health.weekly),
+                                             _safe(updater.check)), daemon=True).start()
         if time.time() - last_health > 60:
             last_health = time.time()
             threading.Thread(target=_safe, args=(health.check,), daemon=True).start()
@@ -1906,6 +1919,110 @@ def run(cfg):
 
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+
+class Go2rtcUpdater:
+    """We run a preview build of go2rtc with the Nest fix (PR #2480) because official
+    releases record empty video from these cameras. Once a day this checks for a new
+    official release, tries it in a separate test instance on a real 20-second recording,
+    and switches to it only if the video comes out properly. Nothing changes otherwise."""
+
+    API = "https://api.github.com/repos/AlexxIT/go2rtc/releases/latest"
+
+    def __init__(self, cfg, go2rtc, recorders, places):
+        self.cfg, self.go2rtc, self.recs, self.places = cfg, go2rtc, recorders, places
+        self.dir = os.path.join(cfg["work_dir"], "go2rtc-official")
+        self.state_path = os.path.join(cfg["work_dir"], "go2rtc_choice.json")
+        os.makedirs(self.dir, exist_ok=True)
+
+    def _state(self):
+        try:
+            with open(self.state_path) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def _save(self, st):
+        with open(self.state_path, "w") as f:
+            json.dump(st, f, indent=2)
+        if self.places:
+            self.places.state["go2rtc"] = {k: st.get(k) for k in ("using", "tested", "result", "checked")}
+            self.places.dirty = True
+
+    def check(self):
+        st = self._state()
+        if time.time() - st.get("checked_at", 0) < 86400:
+            return
+        st["checked_at"] = time.time()
+        st["checked"] = _now_iso()
+        rel = json.loads(urllib.request.urlopen(urllib.request.Request(
+            self.API, headers={"Accept": "application/vnd.github+json", "User-Agent": "nestrec"}),
+            timeout=30).read())
+        tag = rel.get("tag_name", "")
+        st.setdefault("using", "preview build (Nest fix)")
+        if not tag or tag in (st.get("tried") or []):
+            self._save(st)
+            return
+        arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine, "amd64")
+        asset = next((a for a in rel.get("assets", []) if a.get("name") == f"go2rtc_linux_{arch}"), None)
+        st.setdefault("tried", []).append(tag)
+        if not asset:
+            self._save(st)
+            return
+        path = os.path.join(self.dir, f"go2rtc_{tag}")
+        urllib.request.urlretrieve(asset["browser_download_url"], path)
+        os.chmod(path, 0o755)
+        ok, why = self._test(path)
+        st["tested"], st["result"] = tag, ("works" if ok else "still broken: " + why)
+        log.info("go2rtc %s test: %s", tag, st["result"])
+        if ok:
+            st["path"], st["using"] = path, f"official {tag}"
+            self._save(st)
+            log.info("switching to official go2rtc %s", tag)
+            self.go2rtc.stop()                  # main loop restarts it with the new binary
+        else:
+            os.remove(path)
+            self._save(st)
+
+    def _test(self, binary):
+        """Run the candidate on spare ports with one camera and record 20 s."""
+        rec = next((r for r in self.recs.values() if not r.cont and not r.clip), None) \
+            or next(iter(self.recs.values()))
+        c = self.cfg
+        conf = os.path.join(self.dir, "test.yaml")
+        q = urllib.parse.urlencode({"client_id": c["oauth_client_id"], "client_secret": c["oauth_client_secret"],
+                                    "refresh_token": c["nest_refresh_token"],
+                                    "project_id": c["device_access_project_id"], "device_id": rec.device_id})
+        with open(conf, "w") as f:
+            f.write('api:\n  listen: "127.0.0.1:11984"\nrtsp:\n  listen: "127.0.0.1:18554"\n'
+                    'webrtc:\n  listen: ":18555"\nlog:\n  level: warn\n'
+                    f"streams:\n  test: 'nest:?{q}'\n")
+        os.chmod(conf, 0o600)
+        out = os.path.join(self.dir, "test.mp4")
+        proc = subprocess.Popen([binary, "-config", conf], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(3)
+            subprocess.run([c["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y", "-rtsp_transport", "tcp",
+                            "-timeout", "15000000", "-i", "rtsp://127.0.0.1:18554/test", "-t", "20",
+                            "-map", "0:v:0", "-c", "copy", out], capture_output=True, timeout=90)
+            probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                    "stream=width,height", "-of", "csv=p=0", out], capture_output=True, text=True)
+            size = os.path.getsize(out) if os.path.exists(out) else 0
+            dims = probe.stdout.strip()
+            if size > 300_000 and dims and not dims.startswith("0"):
+                return True, ""
+            return False, f"{size // 1000} kB, size {dims or 'unknown'}"
+        except subprocess.TimeoutExpired:
+            return False, "timed out"
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            for p in (out, conf):
+                if os.path.exists(p):
+                    os.remove(p)
 
 
 class Health:
