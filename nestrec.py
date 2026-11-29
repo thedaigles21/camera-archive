@@ -814,14 +814,20 @@ class ContinuousRecorder:
         if self.det and self.det.ok:
             found = set()
             boxes = []
+            img = os.path.join(self.dir, f"look_{uuid.uuid4().hex[:6]}.jpg")
             for ss in (5, 25, 45):
-                img = os.path.join(self.dir, "look.jpg")
+                if os.path.exists(img):
+                    os.remove(img)
                 r = subprocess.run([self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y",
                                     "-ss", str(ss), "-i", path, "-frames:v", "1", img], capture_output=True)
                 if r.returncode or not os.path.exists(img):
                     continue
+                if os.path.getsize(img) < 2000:
+                    continue
                 for label, box in self.det.detect(img):
                     boxes.append((label, box))
+            if os.path.exists(img):
+                os.remove(img)
             new = [(l, b) for l, b in boxes if not any(l == pl and _iou(b, pb) > 0.5 for pl, pb in self.prev_dets)]
             self.prev_dets = boxes
             for label, _ in new:
@@ -904,6 +910,8 @@ class Detector:
         tags = set()
         img = video[:-4] + "_det.jpg"
         for frac in (0.2, 0.4, 0.6, 0.8):
+            if os.path.exists(img):
+                os.remove(img)
             subprocess.run([cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y", "-ss",
                             f"{max(0, seconds * frac):.1f}", "-i", video, "-frames:v", "1", img],
                            capture_output=True)
