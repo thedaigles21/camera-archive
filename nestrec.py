@@ -752,7 +752,10 @@ class ContinuousRecorder:
             log.warning("[%s] couldn't join 24/7 pieces for %s", self.name, start)
             return
         pid = self.places.where(self.name)[0] if self.places else ""
-        job = {"kind": "segment", "video": out, "camera": self.name, "start": start.isoformat(timespec="seconds"),
+        thumb = out[:-4] + ".jpg"                 # one picture per 10 minutes for the timeline
+        subprocess.run([self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y", "-ss", "2",
+                        "-i", out, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "6", thumb], capture_output=True)
+        job = {"kind": "segment", "video": out, "thumb": thumb if os.path.exists(thumb) else None, "camera": self.name, "start": start.isoformat(timespec="seconds"),
                "end": end.isoformat(timespec="seconds"), "day": start.strftime("%Y-%m-%d"),
                "place": pid or "", "name": f"{start:%H-%M}_24-7.mp4"}
         with open(out[:-4] + ".json", "w") as f:
@@ -1589,8 +1592,15 @@ class Uploader(threading.Thread):
             props = dict(base, nestrec=job["kind"], end=job["end"])
             if job.get("place"):
                 props["place"] = job["place"]
+            if job.get("thumb") and os.path.exists(job["thumb"]) and not job.get("thumb_id"):
+                job["thumb_id"] = self.drive.upload(job["thumb"], job["name"][:-4] + ".jpg", day, "image/jpeg",
+                                                    dict(base, nestrec="segthumb"))
+                with open(job_path, "w") as f:
+                    json.dump(job, f)
+            if job.get("thumb_id"):
+                props["thumb"] = job["thumb_id"]
             self.drive.upload(job["video"], job["name"], day, "video/mp4", props)
-            for p in (job["video"], job_path):
+            for p in (job["video"], job.get("thumb") or "", job_path):
                 if os.path.exists(p):
                     os.remove(p)
             log.info("uploaded %s %s/%s", job["kind"], job["camera"], job["name"])
@@ -1756,11 +1766,12 @@ def cleanup(cfg, drive):
             removed += 1
     keep247 = int(cfg.get("continuous_days", 7))
     stamp247 = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=keep247)).strftime("%Y-%m-%dT%H:%M:%S")
-    for f in drive._q("appProperties has { key='nestrec' and value='segment' } "
-                      "and not appProperties has { key='keep' and value='1' } "
-                      f"and createdTime < '{stamp247}' and trashed = false"):
-        drive.delete(f["id"])
-        removed += 1
+    for kind in ("segment", "segthumb"):
+        for f in drive._q(f"appProperties has {{ key='nestrec' and value='{kind}' }} "
+                          "and not appProperties has { key='keep' and value='1' } "
+                          f"and createdTime < '{stamp247}' and trashed = false"):
+            drive.delete(f["id"])
+            removed += 1
     log.info("cleanup: removed %d item(s) older than %s", removed, cutoff)
     return removed
 

@@ -259,8 +259,14 @@ code{font:13px var(--mono);background:var(--s2);padding:2px 6px;border-radius:6p
 .tl-in{position:relative}
 .tl-hr{position:absolute;left:0;right:0;border-top:1px solid var(--outline);font-size:11px;color:var(--faint);padding-left:2px}
 .tl-hr span{position:relative;top:-8px;background:var(--bg);padding-right:6px}
-.tl-seg{position:absolute;left:52px;width:10px;border-radius:5px;background:var(--s3)}
-.tl-ev{position:absolute;left:52px;width:10px;border-radius:5px}
+.tl-seg{position:absolute;left:52px;width:12px;border-radius:6px;background:var(--s3)}
+.tl-ev{position:absolute;left:52px;width:12px;border-radius:6px}
+.tl-thumb{position:absolute;left:74px;width:112px;aspect-ratio:16/9;border-radius:8px;background:#1e2126 center/cover no-repeat;border:0;padding:0}
+.tl-live{position:absolute;top:0;left:74px;display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--live);transform:translateY(-50%)}
+.tl-has-thumbs .tl-lab{left:196px}
+.tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2;background:#000}
+.tile .tlive{position:absolute;top:9px;left:9px;display:flex;align-items:center;gap:5px;font-size:11px;font-weight:700;background:var(--live);color:#fff;padding:3px 8px;border-radius:10px;letter-spacing:.4px}
+.tile .tbatt{position:absolute;top:9px;left:9px;display:flex;align-items:center;gap:4px;font-size:11px;font-weight:600;background:#000a;padding:3px 8px;border-radius:10px}
 .tl-ev.person{background:var(--person)}.tl-ev.motion{background:var(--motion)}
 .tl-lab{position:absolute;left:72px;right:4px;display:flex;align-items:center;gap:8px;font-size:13px;transform:translateY(-50%);text-align:left}
 .tl-lab .th{width:72px;aspect-ratio:16/9;border-radius:8px;background:#1e2126 center/cover no-repeat;flex:none}
@@ -536,7 +542,7 @@ async function loadFootage(){
       const j = await (await api("files?" + ps)).json(); out = out.concat(j.files || []); page = j.nextPageToken; } while (page);
     return out.map(f => { const p = f.appProperties || {}, start = new Date(p.start);
       return {id:f.id, cam:p.camera || "", start, end:new Date(p.end || p.start), day:p.day || dayKey(start), place:p.place || "",
-        trigger:kind === "segment" ? "24/7" : "time-lapse", tags:[], seg:true, keep:p.keep === "1", thumb:"", parents:f.parents || [], mine:f.ownedByMe !== false}; }); };
+        trigger:kind === "segment" ? "24/7" : "time-lapse", tags:[], seg:true, keep:p.keep === "1", thumb:p.thumb || "", parents:f.parents || [], mine:f.ownedByMe !== false}; }); };
   try{ const [a, b] = await Promise.all([list("segment"), list("timelapse")]); S.segs = a.sort((x, y) => x.start - y.start); S.tls = b; }
   catch{ S.segs = []; S.tls = []; }
 }
@@ -590,7 +596,7 @@ async function job(kind, body){
 
 /* ===================================================================== DEMO DATA */
 const DEMO_CAMS = ["0 Front Yard camera","3 Side Yard camera","4 Backyard camera","5 Back Side Of House"];
-function demoPlaces(){ return DEMO_CAMS.map((c, i) => ({id:"p" + (i+1), name: defaultPlaceName(c), alerts:{mode:"always"}, sound:true})); }
+function demoPlaces(){ return DEMO_CAMS.map((c, i) => ({id:"p" + (i+1), name: defaultPlaceName(c), alerts:{mode:"always"}, sound:true, power: i === 1 || i === 2})); }
 function demoState(){
   const ago = h => new Date(Date.now() - h * 36e5).toISOString();
   return {devices:DEMO_CAMS, cameras:{"0 Front Yard camera":{status:"off", place:null, since:ago(30), how:"auto"},
@@ -605,7 +611,7 @@ function demoSegs(){
   for (const [cam, place] of [["3 Side Yard camera","p2"],["4 Backyard camera","p3"]]){
     let t = Math.floor((now - 3 * 864e5) / 6e5) * 6e5;
     while (t + 6e5 < now){ if (!(cam[0] === "4" && t % (864e5) < 3 * 36e5)) out.push({id:"seg" + cam[0] + t, cam, start:new Date(t), end:new Date(t + 6e5),
-      day:dayKey(new Date(t)), place, trigger:"24/7", tags:[], seg:true, thumb:"", parents:[], mine:true}); t += 6e5; }
+      day:dayKey(new Date(t)), place, trigger:"24/7", tags:[], seg:true, thumb:"dseg" + t, parents:[], mine:true}); t += 6e5; }
   }
   return out;
 }
@@ -672,7 +678,7 @@ function renderTabs(){
 }
 const tabOf = v => v === "camera" || v === "place" ? "cameras" : v === "summary" ? "history" : v;
 function go(view, opts = {}){
-  if (view !== S.view || opts.cam || opts.place){ stopPlayback(); }
+  if (view !== S.view || opts.cam || opts.place){ stopPlayback(); stopTileLives(); }
   S.prevView = S.view; S.view = view;
   if (opts.cam) S.camName = opts.cam;
   if (opts.place) S.placeId = opts.place;
@@ -703,6 +709,7 @@ function renderPlaces(v){
   const tiles = S.places.map(p => {
     const cam = camAt(p.id), l = latestAt(p.id), fresh = l && Date.now() - l.end < 15 * 6e4, paused = placePaused(p);
     return `<button class="tile" data-place="${p.id}" ${l ? `data-id="${l.id}"` : ""}>
+      ${cam && p.power && !paused ? `<span class="tlive">● LIVE</span>` : cam ? `<span class="tbatt">${ic("battery",14)} Tap for live</span>` : ""}
       ${paused ? `<span class="tdot" style="background:#000c">Paused</span>` : fresh ? `<span class="tdot"><i></i>${l.trigger === "person" ? "Person" : "Motion"}</span>` : ""}
       ${l ? "" : `<span class="tempty">No recordings yet</span>`}
       <span class="tname">${esc(p.name)}</span>
@@ -725,6 +732,7 @@ function renderPlaces(v){
   if ($("teachCard")) $("teachCard").onclick = () => { const p = S.places.find(p => !(S.state.refs[p.id] || []).length); placeSheet(p.id); };
   $("seeAll").onclick = () => go("history");
   bindEvRows(v); observeThumbs(v);
+  startTileLives();
 }
 const needsTeaching = () => S.places.some(p => !(S.state.refs[p.id] || []).length);
 function renderCameras(){
@@ -762,49 +770,60 @@ function renderCamera(){
   if (S.mine && !DEMO || DEMO){ const b = document.createElement("button"); b.className = "iconbtn"; b.id = "camTitleEdit"; b.innerHTML = ic("edit");
     b.setAttribute("aria-label", "Rename camera"); b.onclick = () => askRename(name); $("title").after(b); }
   mountPlayer($("camSlot"), $("camInfo"));
-  historyBlock(list, c => c.cam === name);
   const l = list[0];
   showPoster(l, [
     ...(CONFIG.DEVICE_ACCESS_PROJECT || DEMO ? [`<button class="pill primary" id="pLive">${ic("live",20)} Watch live</button>`] : []),
     ...(l ? [`<button class="pill" id="pLatest">${ic("play",20)} Latest event</button>`] : []),
   ]);
-  if ($("pLive")) $("pLive").onclick = () => openLive(name);
+  if ($("pLive")) $("pLive").onclick = () => { openLive(name); tlShowTime(); };
   if ($("pLatest")) $("pLatest").onclick = () => play(l);
+  const is247 = S.segs.some(c => c.cam === name && Date.now() - c.end < 30 * 6e4);
+  if (is247 && !DEMO) openLive(name);                         // plugged in: open on live video
+  historyBlock(list, c => c.cam === name, name);
 }
 
 /* ===================================================================== TIMELINE
    Scroll the page: the red line under the video is "now playing". 24/7 footage shows as a
    grey bar; events are blue (people) or amber (motion). */
 const TL_K = 6;                       // seconds per pixel (10 px per minute)
-function historyBlock(list, pred){
-  const segs = S.segs.filter(pred), hasTl = segs.length > 0 || list.length > 0;
-  const mode = hasTl ? (S.histMode || (segs.length ? "timeline" : "events")) : "events";
-  const today = list.filter(c => c.day === dayKey(new Date())).length;
-  $("camHist").innerHTML = `<div class="section-h"><div class="htoggle">
-      <button data-hm="events" class="${mode === "events" ? "on" : ""}">Events</button>
-      <button data-hm="timeline" class="${mode === "timeline" ? "on" : ""}">Timeline</button></div>
-      <span style="font-size:13px;color:var(--on2)">${today} today · ${list.length} in 30 days${segs.length ? " · 24/7" : ""}</span></div><div id="camList"></div>`;
-  $("camHist").querySelectorAll("[data-hm]").forEach(b => b.onclick = () => { S.histMode = b.dataset.hm; historyBlock(list, pred); });
+function historyBlock(list, pred, liveCam){
+  // The page IS the timeline: scroll down to go back in time. "List" shows events only.
+  S.tlLiveCam = liveCam || null;
+  $("camHist").innerHTML = `<div id="camList"></div>`;
   S.tl = null;
-  if (mode === "events"){ $("camList").innerHTML = groupByDay(list); bindEvRows($("camList")); observeThumbs($("camList")); }
-  else renderTimeline(pred);
+  if (S.histMode === "events"){
+    $("camList").innerHTML = `<div class="filters" style="margin:6px -16px 4px"><button class="fchip" id="toTl">${ic("hist",18)} Back to timeline</button></div>` + groupByDay(list);
+    $("toTl").onclick = () => { S.histMode = "timeline"; historyBlock(list, pred, liveCam); };
+    bindEvRows($("camList")); observeThumbs($("camList"));
+  } else renderTimeline(pred, list);
 }
-function renderTimeline(pred){
+const imgObs = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting){ imgObs.unobserve(e.target);
+  imgUrl(e.target.dataset.img).then(u => { if (u) e.target.style.backgroundImage = `url("${u}")`; }); } }, {rootMargin:"400px"});
+function renderTimeline(pred, list){
   const segs = S.segs.filter(pred), clips = S.clips.filter(pred);
   const days = [...new Set([...segs, ...clips].map(c => c.day))].sort().reverse().slice(0, 8);
-  if (!days.length){ $("camList").innerHTML = `<div class="empty">Nothing recorded yet.</div>`; return; }
+  if (!days.includes(dayKey(new Date()))) days.unshift(dayKey(new Date()));
   if (!days.includes(S.tlDay)) S.tlDay = days[0];
   const day = S.tlDay, d0 = parseDay(day).getTime(), isToday = day === dayKey(new Date());
   const top = isToday ? Date.now() : d0 + 864e5;             // newest moment at the top
   const H = Math.round((top - d0) / 1000 / TL_K), y = t => (top - t) / 1000 / TL_K;
   const inDay = c => c.end > d0 && c.start < top;
   const tl = S.tls.find(x => x.day === day && pred(x));
-  let html = `<div class="filters" style="margin:0 -16px 4px">${days.map(d => `<button class="fchip${d === day ? " on" : ""}" data-tld="${d}">${esc(dayLabel(d).replace(/day, /, "day "))}</button>`).join("")}
-    ${tl ? `<button class="fchip" id="tlLapse">${ic("speed",18)} Day in 1 minute</button>` : ""}</div>
-    <div class="tl" id="tl"><div class="tl-line" id="tlLine"><b id="tlTime"></b></div><div class="tl-in" id="tlIn" style="height:${H}px">`;
+  const daySegs = segs.filter(inDay), hasThumbs = daySegs.some(c => c.thumb);
+  let html = `<div class="filters" style="margin:6px -16px 4px">
+    ${S.tlLiveCam ? `<button class="fchip${S.live.on ? " on" : ""}" id="tlGoLive"><span style="width:8px;height:8px;border-radius:50%;background:var(--live)"></span>Live</button>` : ""}
+    ${days.map(d => `<button class="fchip${d === day ? " on" : ""}" data-tld="${d}">${esc(dayLabel(d).replace(/day, /, "day "))}</button>`).join("")}
+    ${tl ? `<button class="fchip" id="tlLapse">${ic("speed",18)} Day in 1 minute</button>` : ""}
+    <button class="fchip" id="tlList">${ic("filter",18)} List of events</button></div>
+    <div style="font-size:13px;color:var(--on2);margin:2px 2px 8px">${daySegs.length ? "Scroll down to go back through the day. Grey bar = recorded all day (24/7)." : "Scroll down to go back through the day's events."}</div>
+    <div class="tl${hasThumbs ? " tl-has-thumbs" : ""}" id="tl"><div class="tl-line" id="tlLine"><b id="tlTime"></b></div><div class="tl-in" id="tlIn" style="height:${H}px">
+    ${isToday && S.tlLiveCam ? `<div class="tl-live">● Now</div>` : ""}`;
   for (let h = Math.floor((top - d0) / 36e5); h >= 0; h--){ const t = d0 + h * 36e5; if (t > top) continue;
     html += `<div class="tl-hr" style="top:${y(t)}px"><span>${new Date(t).toLocaleTimeString([], {hour:"numeric"})}</span></div>`; }
-  for (const c of segs.filter(inDay)) html += `<div class="tl-seg" style="top:${Math.max(0, y(c.end))}px;height:${Math.max(2, (c.end - c.start) / 1000 / TL_K)}px"></div>`;
+  for (const c of daySegs){
+    html += `<div class="tl-seg" style="top:${Math.max(0, y(c.end))}px;height:${Math.max(2, (c.end - c.start) / 1000 / TL_K)}px"></div>`;
+    if (c.thumb && y(c.end) >= 18) html += `<button class="tl-thumb" style="top:${y(c.end) + 4}px" data-img="${esc(c.thumb)}" data-tlseg="${c.id}" aria-label="${fmtShort(c.start)}"></button>`;
+  }
   let lastY = -99;
   for (const c of clips.filter(inDay).reverse()){
     const yy = y(c.start); html += `<div class="tl-ev ${c.trigger === "person" ? "person" : "motion"}" style="top:${Math.max(0, y(c.end))}px;height:${Math.max(4, (c.end - c.start) / 1000 / TL_K)}px"></div>`;
@@ -814,6 +833,10 @@ function renderTimeline(pred){
   html += `</div></div>`;
   $("camList").innerHTML = html;
   observeThumbs($("camList"));
+  $("camList").querySelectorAll("[data-img]").forEach(el => imgObs.observe(el));
+  $("camList").querySelectorAll("[data-tlseg]").forEach(b => b.onclick = () => { const c = S.segs.find(x => x.id === b.dataset.tlseg); if (c) tlSeek(c.start.getTime() + 2000, true); });
+  if ($("tlGoLive")) $("tlGoLive").onclick = () => { S.tlDay = dayKey(new Date()); $("main").scrollTop = 0; openLive(S.tlLiveCam); renderTimeline(pred, list); };
+  $("tlList").onclick = () => { S.histMode = "events"; historyBlock(list || clips.slice().reverse(), pred, S.tlLiveCam); };
   $("camList").querySelectorAll("[data-tld]").forEach(b => b.onclick = () => { S.tlDay = b.dataset.tld; renderTimeline(pred); $("main").scrollTop = 0; });
   if ($("tlLapse")) $("tlLapse").onclick = () => { S.tl = null; play(tl); };
   $("camList").querySelectorAll("[data-tlclip]").forEach(b => b.onclick = () => { const c = S.clips.find(x => x.id === b.dataset.tlclip); if (c) tlSeek(c.start.getTime() + 1000, true); });
@@ -831,7 +854,7 @@ function tlTimeAtLine(){
   const yy = line.getBoundingClientRect().top - inner.getBoundingClientRect().top;
   return Math.min(tl.top, Math.max(tl.d0, tl.top - yy * TL_K * 1000));
 }
-function tlShowTime(){ const t = tlTimeAtLine(); if (t != null && $("tlTime")) $("tlTime").textContent = new Date(t).toLocaleTimeString([], {hour:"numeric", minute:"2-digit", second:"2-digit"}); }
+function tlShowTime(){ const t = tlTimeAtLine(); if (t != null && $("tlTime")) $("tlTime").textContent = S.live.on ? "LIVE" : new Date(t).toLocaleTimeString([], {hour:"numeric", minute:"2-digit", second:"2-digit"}); }
 function tlScrollTo(t){
   const tl = S.tl, inner = $("tlIn"), line = $("tlLine"); if (!tl || !inner || !line) return;
   const want = (tl.top - t) / 1000 / TL_K, have = line.getBoundingClientRect().top - inner.getBoundingClientRect().top;
@@ -884,13 +907,14 @@ function renderPlace(){
     b.setAttribute("aria-label", "Place settings"); b.onclick = () => placeSheet(pid); $("title").after(b); }
   $("plMount").onclick = () => mountSheet(cam, pid);
   mountPlayer($("camSlot"), $("camInfo"));
-  historyBlock(list, c => c.place === pid);
   const l = list[0];
   showPoster(l, [
     ...(cam && (CONFIG.DEVICE_ACCESS_PROJECT || DEMO) ? [`<button class="pill primary" id="pLive">${ic("live",20)} Watch live</button>`] : []),
     ...(l ? [`<button class="pill" id="pLatest">${ic("play",20)} Latest event</button>`] : []),
   ]);
-  if ($("pLive")) $("pLive").onclick = () => openLive(cam);
+  if ($("pLive")) $("pLive").onclick = () => { openLive(cam); tlShowTime(); };
+  if (cam && p.power && !placePaused(p) && !DEMO) openLive(cam);   // plugged in: open on live video
+  historyBlock(list, c => c.place === pid, cam);
   placeLine();
   if ($("pLatest")) $("pLatest").onclick = () => play(l);
 }
@@ -1455,7 +1479,7 @@ function renderLiveBar(){
   $("liveBar").innerHTML = `<span style="font-weight:600;font-size:14px;padding:0 4px">${esc(S.live.dev ? disp(S.live.dev.label) : "Live")}</span><span class="grow"></span>
     <button id="lMute">${liveVideo.muted ? "Sound off" : "Sound on"}</button><button id="lFull">Full screen</button><button id="lStop">Stop</button>`;
   $("lMute").onclick = () => { liveVideo.muted = !liveVideo.muted; renderLiveBar(); };
-  $("lFull").onclick = fullscreen; $("lStop").onclick = () => { closeLive(); if (S.view === "camera") renderCamera(); };
+  $("lFull").onclick = fullscreen; $("lStop").onclick = () => { closeLive(); if (S.view === "camera") renderCamera(); else if (S.view === "place") renderPlace(); };
 }
 async function openLive(wantName){
   S.live.on = true; video.pause(); $("poster").classList.add("hidden"); $("live").classList.remove("hidden");
@@ -1501,7 +1525,66 @@ async function startLive(dev){
 }
 liveVideo.addEventListener("playing", () => liveMsg(""));
 function closeLive(){ S.live.on = false; stopSession(); liveVideo.srcObject = null; $("live").classList.add("hidden"); document.body.classList.remove("watching"); }
-document.addEventListener("visibilitychange", () => { if (document.hidden && S.live.on){ closeLive(); if (S.view === "camera") renderCamera(); } });
+document.addEventListener("visibilitychange", () => { if (document.hidden && S.live.on){ closeLive(); if (S.view === "camera") renderCamera(); else if (S.view === "place") renderPlace(); } });
+
+/* ===================================================================== LIVE TILES
+   Plugged-in cameras play live in their tiles while the Places page is open (muted).
+   Battery cameras show their latest picture: streaming them nonstop would drain the battery. */
+async function sdmDevices(){
+  if (S.live.devices) return S.live.devices;
+  await getSdmToken(false);
+  const j = await sdm(`enterprises/${CONFIG.DEVICE_ACCESS_PROJECT}/devices`);
+  S.live.devices = (j.devices || []).filter(d => d.traits && d.traits["sdm.devices.traits.CameraLiveStream"])
+    .map(d => ({name:d.name, label:(d.traits["sdm.devices.traits.Info"] || {}).customName || (d.parentRelations || [{}])[0].displayName || "Camera"}));
+  return S.live.devices;
+}
+const devFor = (list, cam) => list.find(d => d.label === cam) || list.find(d => cam && (d.label.includes(cam) || cam.includes(d.label)));
+class LiveStream {
+  constructor(dev, el){ this.dev = dev; this.el = el; this.on = true; this.pc = null; this.session = null; this.timer = null; }
+  async start(){
+    if (!this.on) return;
+    this.stopSession();
+    const pc = new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]}); this.pc = pc;
+    pc.addTransceiver("audio", {direction:"recvonly"}); pc.addTransceiver("video", {direction:"recvonly"}); pc.createDataChannel("dataSendChannel");
+    const stream = new MediaStream();
+    pc.ontrack = e => { stream.addTrack(e.track); this.el.srcObject = stream; this.el.play().catch(() => {}); };
+    try{
+      await pc.setLocalDescription(await pc.createOffer());
+      await new Promise(r => { if (pc.iceGatheringState === "complete") return r(); const t = setTimeout(r, 1500);
+        pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === "complete"){ clearTimeout(t); r(); } }; });
+      const res = await sdm(this.dev.name + ":executeCommand", {command:"sdm.devices.commands.CameraLiveStream.GenerateWebRtcStream", params:{offerSdp:pc.localDescription.sdp}});
+      if (this.pc !== pc || !this.on){ return; }
+      await pc.setRemoteDescription({type:"answer", sdp:res.results.answerSdp}); this.session = res.results.mediaSessionId;
+      const ms = Math.max(30e3, new Date(res.results.expiresAt) - Date.now() - 8e3);
+      this.timer = setTimeout(() => this.start(), ms);            // Google ends streams every ~5 min
+    }catch(e){ this.timer = setTimeout(() => this.start(), 30e3); }
+  }
+  stopSession(){
+    clearTimeout(this.timer);
+    if (this.session) sdm(this.dev.name + ":executeCommand", {command:"sdm.devices.commands.CameraLiveStream.StopWebRtcStream", params:{mediaSessionId:this.session}}).catch(() => {});
+    if (this.pc) this.pc.close(); this.pc = null; this.session = null;
+  }
+  stop(){ this.on = false; this.stopSession(); this.el.srcObject = null; }
+}
+S.tileLives = [];
+function stopTileLives(){ S.tileLives.forEach(l => l.stop()); S.tileLives = []; }
+const plugged = pid => { const p = S.places.find(x => x.id === pid); return !!(p && p.power); };
+async function startTileLives(){
+  stopTileLives();
+  const tiles = [...document.querySelectorAll("#v-cameras .tile[data-place]")].filter(t => plugged(t.dataset.place) && camAt(t.dataset.place));
+  if (!tiles.length) return;
+  if (DEMO){ tiles.forEach(t => { const v = document.createElement("video"); v.muted = true; v.loop = true; v.playsInline = true; v.src = "demo.mp4"; t.prepend(v); v.play().catch(() => {}); }); return; }
+  let devs; try{ devs = await sdmDevices(); }catch{ return; }        // no camera permission yet: pictures stay
+  if (S.view !== "cameras") return;
+  for (const t of tiles){
+    const d = devFor(devs, camAt(t.dataset.place)); if (!d) continue;
+    const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.autoplay = true; t.prepend(v);
+    const l = new LiveStream(d, v); S.tileLives.push(l); l.start();
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopTileLives(); else if (S.view === "cameras" && hasPlaces()) startTileLives();
+});
 
 /* ===================================================================== RENAME */
 function askRename(orig){
