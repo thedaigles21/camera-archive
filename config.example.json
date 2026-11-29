@@ -1,0 +1,24 @@
+{
+  "device_access_project_id": "PASTE-device-access-project-id",
+  "gcp_project_id": "PASTE-google-cloud-project-id",
+  "pubsub_subscription": "nest-events-sub",
+  "oauth_client_id": "PASTE.apps.googleusercontent.com",
+  "oauth_client_secret": "PASTE-client-secret",
+
+  "drive_root_folder_name": "Nest Recordings",
+  "post_motion_seconds": 180,
+  "max_clip_seconds": 285,
+  "retention_days": 30,
+  "record_on": ["motion", "person"],
+  "timezone_offset_hours": null,
+
+  "zones": {},
+  "ntfy_topic": "",
+  "alert_on": ["person"],
+  "alert_cooldown_seconds": 300,
+  "viewer_url": "",
+
+  "nest_refresh_token": "",
+  "drive_refresh_token": "",
+  "cameras": {}
+}
