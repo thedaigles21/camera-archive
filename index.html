@@ -338,7 +338,6 @@ code{font:13px var(--mono);background:var(--s2);padding:2px 6px;border-radius:6p
 const CONFIG = {
   CLIENT_ID: "397176713980-1o491akun0a8rvtqin9bkgel5bims4vd.apps.googleusercontent.com",                // OAuth Web client ID
   DEVICE_ACCESS_PROJECT: "097685cf-8507-4144-bf8c-39f4508a58a5",    // Device Access project ID (live view)
-  NTFY_TOPIC: "daigle-cams-ce1f8e57c5cb",               // phone alert channel (shown in Settings)
   RETENTION_DAYS: 30,
   CAMERA_COLORS: ["#1a73e8","#e37400","#9334e6","#188038","#d01884","#12b5cb"],
 };
@@ -1530,7 +1529,11 @@ async function renderSettings(){
     <div class="set">${ic("theme")}<div class="tx"><b>Theme</b><span>Follows your phone unless you pick one</span></div></div>
     <div class="seg" style="margin:0 18px 14px">${[["auto","Phone setting"],["light","Light"],["dark","Dark"]].map(([k, l]) => `<button class="fchip${theme === k ? " on" : ""}" data-theme-pick="${k}">${l}</button>`).join("")}</div></div>
   <div class="set-group"><h4>Phone alerts</h4>
-    <div class="set">${ic("bell")}<div class="tx"><b>ntfy channel</b><span>${CONFIG.NTFY_TOPIC ? `Install the ntfy app and subscribe to <code>${esc(CONFIG.NTFY_TOPIC)}</code>. You'll get an alert when a person is seen.` : "Not set up"}</span></div></div></div>
+    ${owner && S.state.ntfy ? `<a class="set" href="ntfy://ntfy.sh/${encodeURIComponent(S.state.ntfy)}" style="color:inherit;text-decoration:none">${ic("bell")}<div class="tx"><b>Subscribe on this phone</b>
+      <span>Install the ntfy app, then tap here, or add the channel <code>${esc(S.state.ntfy)}</code> by hand. Keep this name private: anyone who has it can see your alerts.</span></div></a>
+    <div class="set">${ic("hist")}<div class="tx"><b>What you'll get</b><span>People (with a snapshot), a camera moving or being taken down, a camera gone quiet for 36 hours,
+      24/7 recording failing, Google Drive nearly full, the recorder going down, and a summary every Sunday evening.</span></div></div>` :
+    `<div class="set">${ic("bell")}<div class="tx"><b>Phone alerts</b><span>${owner ? "Shown here once the recorder has checked in." : "Ask the owner to add you."}</span></div></div>`}</div>
   ${owner ? `<div class="set-group"><h4>Guests</h4>
     <div id="guestList"><div class="set"><div class="tx"><span>Loading…</span></div></div></div>
     <button class="set" id="addGuest">${ic("person2")}<div class="tx"><b>Give someone temporary access</b><span>View-only, ends automatically</span></div></button></div>

@@ -829,6 +829,9 @@ class ContinuousRecorder:
             if found:
                 kind = "person" if "person" in found else "motion"
                 log.info("[%s] spotted %s", self.name, ", ".join(sorted(found)))
+                h = getattr(self.places, "health", None)
+                if h:
+                    _safe(h.saw, self.name)
                 with self.rec.lock:
                     self.event(kind, (), seen=True)
                     for w in self.windows:
@@ -1037,6 +1040,7 @@ class Places:
         self.fps = {}            # ref file id -> fingerprint
         self.dirty = False
         self.last_probe = {}     # camera -> time of last frame check
+        self.health = None
         if not self.np:
             log.warning("places: python3-numpy not installed - place recognition is off")
 
@@ -1072,6 +1076,9 @@ class Places:
             for refs in self.state["refs"].values():
                 for r in refs:
                     self._fp_for(r["id"])
+            if self.state.get("ntfy") != self.cfg.get("ntfy_topic"):
+                self.state["ntfy"] = self.cfg.get("ntfy_topic")   # app reads it from private Drive
+                self.dirty = True
             devs = sorted(self.cfg["cameras"].values())
             if self.state.get("devices") != devs:          # so the app lists every camera
                 self.state["devices"] = devs
@@ -1612,7 +1619,8 @@ class Uploader(threading.Thread):
 
 
 class Notifier:
-    """Phone alerts through ntfy (https://ntfy.sh). Text only - no images or video."""
+    """Phone alerts through ntfy (https://ntfy.sh). Person alerts carry one snapshot
+    picture (attachments on ntfy.sh expire after 3 hours); never video."""
 
     def __init__(self, cfg):
         self.topic = (cfg.get("ntfy_topic") or "").strip()
@@ -1623,7 +1631,7 @@ class Notifier:
         self.names = {}          # friendly names set in the viewer
         self.last = {}
 
-    def event(self, camera, kind, zones=(), place="", sound=True):
+    def event(self, camera, kind, zones=(), place="", sound=True, image=None):
         if not self.topic or kind not in self.alert_on:
             return
         now = time.time()
@@ -1634,7 +1642,7 @@ class Notifier:
         where = f" ({', '.join(zones)})" if zones else ""
         label = {"person": "Person", "motion": "Motion", "chime": "Doorbell"}.get(kind, kind)
         msg = f"{label} at {place or self.names.get(camera, camera)}{where} - {time.strftime('%-I:%M %p')}"
-        threading.Thread(target=self._send, args=(camera, msg, sound), daemon=True).start()
+        threading.Thread(target=self._send, args=(camera, msg, sound, image), daemon=True).start()
 
     def info(self, msg, title="Cameras", tag="information_source"):
         if not self.topic:
@@ -1644,16 +1652,19 @@ class Notifier:
             headers["Click"] = self.viewer + "#cameras"
         threading.Thread(target=self._post, args=(msg, headers), daemon=True).start()
 
-    def _post(self, msg, headers):
+    def _post(self, msg, headers, quiet=False):
         try:
             req = urllib.request.Request(f"{self.server}/{self.topic}", data=msg.encode(),
                                          headers=headers, method="POST")
             urllib.request.urlopen(req, timeout=15).read()
-            log.info("message sent: %s", msg)
+            if not quiet:
+                log.info("message sent: %s", msg)
         except Exception as e:
             log.warning("message failed: %s", e)
 
-    def _send(self, camera, msg, sound=True):
+    def _send(self, camera, msg, sound=True, image=None):
+        if callable(image):
+            image = image()                      # grab the snapshot now (a few seconds)
         headers = {"Title": "Camera alert", "Tags": "rotating_light",
                    "Priority": "high" if sound else "low"}
         if self.viewer:
@@ -1661,12 +1672,46 @@ class Notifier:
             headers["Actions"] = ("view, Watch live, " + headers["Click"] + "; "
                                   "view, Recordings, " + self.viewer)
         try:
-            req = urllib.request.Request(f"{self.server}/{self.topic}", data=msg.encode(),
-                                         headers=headers, method="POST")
-            urllib.request.urlopen(req, timeout=15).read()
-            log.info("alert sent: %s", msg)
+            if image and os.path.exists(image):
+                with open(image, "rb") as f:
+                    body = f.read()
+                headers.update({"Filename": "snapshot.jpg", "X-Message": msg})
+                req = urllib.request.Request(f"{self.server}/{self.topic}", data=body,
+                                             headers=headers, method="PUT")
+            else:
+                req = urllib.request.Request(f"{self.server}/{self.topic}", data=msg.encode(),
+                                             headers=headers, method="POST")
+            urllib.request.urlopen(req, timeout=20).read()
+            log.info("alert sent: %s%s", msg, " (with snapshot)" if image else "")
         except Exception as e:
             log.warning("alert failed: %s", e)
+            if image:                            # never lose the alert over a picture
+                self._send(camera, msg, sound, None)
+
+    def deadman(self, minutes=45):
+        """Keep pushing a scheduled 'recorder is down' alert into the future. If the
+        recorder stops, nobody pushes it again and it's delivered."""
+        if not self.topic:
+            return
+        msg = (f"The camera recorder hasn't checked in for {minutes} minutes, so recording and "
+               f"alerts are probably off. It restarts itself after most problems; if this "
+               f"doesn't clear, the cloud computer may be stopped.")
+        headers = {"Title": "Camera recorder is down", "Tags": "warning", "Priority": "high",
+                   "X-Sequence-ID": "nestrec-recorder-down", "X-Delay": f"{minutes}m"}
+        self._post(msg, headers, quiet=True)
+
+    def deadman_fired_since(self, since_epoch):
+        """Was the 'recorder is down' alert delivered after `since_epoch`?"""
+        try:
+            url = f"{self.server}/{self.topic}/json?poll=1&since={int(since_epoch)}"
+            with urllib.request.urlopen(url, timeout=20) as r:
+                for line in r.read().decode().splitlines():
+                    m = json.loads(line) if line.strip() else {}
+                    if m.get("event") == "message" and m.get("title") == "Camera recorder is down":
+                        return True
+        except Exception as e:
+            log.debug("deadman check: %s", e)
+        return False
 
 
 def cleanup(cfg, drive):
@@ -1741,7 +1786,12 @@ def run(cfg):
     PLACES = places
     _safe(refresh_all, drive, notifier, places)
 
+    by_name = {}
+
     def alert(camera, kind, zones):
+        rec = by_name.get(camera)
+        image = (lambda: snapshot_for(cfg, rec)) if (kind == "person" and rec and
+                                                      cfg.get("alert_snapshots", True)) else None
         if places.enabled:
             pid, pname = places.where(camera)
             if places.is_off(camera):
@@ -1749,12 +1799,16 @@ def run(cfg):
             if pid and (places.paused(pid) or not places.alert_allowed(pid)):
                 log.info("[%s] %s alert skipped (%s alert settings)", camera, kind, pname)
                 return
-            notifier.event(camera, kind, zones, pname, places.sound(pid) if pid else True)
+            notifier.event(camera, kind, zones, pname, places.sound(pid) if pid else True, image)
         else:
-            notifier.event(camera, kind, zones)
+            notifier.event(camera, kind, zones, image=image)
 
     recorders = {dev: CameraRecorder(cfg, dev, go2rtc, upload_q, places, alert) for dev in cfg["cameras"]}
     detector = Detector(cfg)
+    by_name.update({r.name: r for r in recorders.values()})
+    health = Health(cfg, drive, notifier, places, recorders)
+    places.health = health
+    _safe(health.startup)
 
     def want_247(name):
         if name in (cfg.get("continuous_cameras") or []):
@@ -1780,6 +1834,7 @@ def run(cfg):
         if not rec:
             return
         log.info("[%s] event %s zones=%s", rec.name, kind, zones or "-")
+        _safe(health.saw, rec.name)
         wanted = zone_cfg.get(rec.name)
         if wanted:
             if not set(zones) & set(wanted):
@@ -1804,6 +1859,7 @@ def run(cfg):
     last_cleanup = 0
     last_names = 0
     last_switch = 0
+    last_health = 0
     last_tl_day = ""
     while not stop.is_set():
         go2rtc.ensure()
@@ -1822,6 +1878,10 @@ def run(cfg):
         if time.time() - last_cleanup > 3600:
             last_cleanup = time.time()
             threading.Thread(target=lambda: _safe(cleanup, cfg, drive), daemon=True).start()
+            threading.Thread(target=lambda: (_safe(health.drive_space), _safe(health.weekly)), daemon=True).start()
+        if time.time() - last_health > 60:
+            last_health = time.time()
+            threading.Thread(target=_safe, args=(health.check,), daemon=True).start()
         if time.time() - last_names > 60:        # app changes (names, places) within a minute
             last_names = time.time()
             threading.Thread(target=lambda: _safe(refresh_all, drive, notifier, places), daemon=True).start()
@@ -1838,6 +1898,158 @@ def run(cfg):
 
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+
+class Health:
+    """Phase 4: cameras gone quiet, 24/7 streams down, Drive filling up, weekly summary,
+    and the dead-man switch that reports the recorder itself being down."""
+
+    def __init__(self, cfg, drive, notifier, places, recorders):
+        self.cfg, self.drive, self.n, self.places, self.recs = cfg, drive, notifier, places, recorders
+        self.path = os.path.join(cfg["work_dir"], "health.json")
+        try:
+            with open(self.path) as f:
+                self.s = json.load(f)
+        except (OSError, ValueError):
+            self.s = {}
+        self.s.setdefault("last_event", {})
+        self.s.setdefault("quiet_alerted", {})
+        self.s.setdefault("stream_alerted", {})
+        self.last_beat = 0
+
+    def save(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.s, f)
+        os.replace(tmp, self.path)
+
+    def saw(self, camera):
+        """Any event or detection from this camera."""
+        self.s["last_event"][camera] = time.time()
+        if self.s["quiet_alerted"].pop(camera, None):
+            self.n.info(f"{self.n.names.get(camera, camera)} is detecting things again.",
+                        "Camera back", "white_check_mark")
+        self.save()
+
+    def startup(self):
+        prev = self.s.get("last_beat", 0)
+        if prev and self.n.deadman_fired_since(prev):
+            down = (time.time() - prev) / 60
+            self.n.info(f"The camera recorder is back up after about {down:.0f} minutes.",
+                        "Recorder back up", "white_check_mark")
+        self.beat()
+
+    def beat(self):
+        self.n.deadman(int(self.cfg.get("down_alert_minutes", 45)))
+        self.s["last_beat"] = time.time()
+        self.last_beat = time.time()
+        self.save()
+
+    def check(self):
+        now = time.time()
+        if now - self.last_beat > 900:
+            self.beat()
+        quiet_h = float(self.cfg.get("quiet_alert_hours", 36))
+        for r in self.recs.values():
+            cam, name = r.name, self.n.names.get(r.name, r.name)
+            info = (self.places.state["cameras"].get(cam) or {}) if self.places else {}
+            # 24/7 stream down for 15+ minutes
+            c = r.cont
+            if c is not None and not c.running and c.failures >= 3:
+                c.down_since = getattr(c, "down_since", None) or now
+                if now - c.down_since > 900 and not self.s["stream_alerted"].get(cam):
+                    self.s["stream_alerted"][cam] = now
+                    self.n.info(f"{name}'s 24/7 recording has been failing for 15 minutes. It keeps "
+                                f"retrying; check the camera is online and plugged in.",
+                                "24/7 recording stopped", "warning")
+            elif c is not None and c.running:
+                c.down_since = None
+                if self.s["stream_alerted"].pop(cam, None):
+                    self.n.info(f"{name}'s 24/7 recording is working again.", "24/7 back", "white_check_mark")
+            # camera gone quiet (only cameras that normally send events and aren't taken down)
+            last = self.s["last_event"].get(cam)
+            if (last and info.get("status") != "off" and now - last > quiet_h * 3600
+                    and not self.s["quiet_alerted"].get(cam)):
+                self.s["quiet_alerted"][cam] = now
+                self.n.info(f"{name} hasn't detected anything for {quiet_h:.0f} hours. Its battery "
+                            f"may be flat, it may be offline, or it may have been knocked. "
+                            f"If you took it down, mark it 'Taken down' in the app.",
+                            "Camera gone quiet", "zzz")
+        self.save()
+
+    def drive_space(self):
+        q = http("GET", f"{DRIVE_API}/about?fields=storageQuota", self.drive.auth.token())["storageQuota"]
+        limit, usage = int(q.get("limit") or 0), int(q.get("usage") or 0)
+        if not limit:
+            return                                   # unlimited
+        free = limit - usage
+        low = free < max(0.10 * limit, 15e9)
+        last = self.s.get("space_alerted", 0)
+        if low and time.time() - last > 86400:
+            self.s["space_alerted"] = time.time()
+            self.n.info(f"Google Drive is nearly full: {free / 1e9:.0f} GB free of {limit / 1e9:.0f} GB. "
+                        f"When it's full, new recordings can't be saved. Delete kept clips or turn off "
+                        f"24/7 recording somewhere.", "Drive almost full", "floppy_disk")
+            self.save()
+        elif not low and last:
+            self.s.pop("space_alerted", None)
+            self.save()
+
+    def weekly(self):
+        ln = local_now(self.cfg)
+        if not (ln.weekday() == 6 and ln.hour >= 18):     # Sunday evening
+            return
+        week = ln.strftime("%G-W%V")
+        if self.s.get("digest_week") == week:
+            return
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
+        clips = self.drive._q("appProperties has { key='nestrec' and value='clip' } and "
+                              f"createdTime > '{since}' and trashed = false", "files(appProperties)")
+        by, people, hours, tags = {}, 0, [0] * 24, {}
+        for f in clips:
+            p = f.get("appProperties") or {}
+            where = (self.places.place_name(p.get("place")) if self.places and p.get("place") else "") \
+                or self.n.names.get(p.get("camera"), p.get("camera", "?"))
+            by[where] = by.get(where, 0) + 1
+            people += p.get("trigger") == "person"
+            try:
+                hours[dt.datetime.fromisoformat(p["start"]).hour] += 1
+            except (KeyError, ValueError):
+                pass
+            for t in filter(None, (p.get("tags") or "").split(",")):
+                tags[t] = tags.get(t, 0) + 1
+        lines = [f"{len(clips)} events this week, {people} with people."]
+        if by:
+            lines.append("By place: " + ", ".join(f"{k} {v}" for k, v in sorted(by.items(), key=lambda x: -x[1])) + ".")
+        if any(hours):
+            h = hours.index(max(hours))
+            lines.append(f"Busiest hour: {dt.time(h).strftime('%-I %p')}.")
+        if tags:
+            lines.append("Also spotted: " + ", ".join(f"{k} {v}" for k, v in tags.items()) + ".")
+        down = [self.n.names.get(c, c) for c, i in (self.places.state["cameras"].items() if self.places else [])
+                if i.get("status") == "off"]
+        if down:
+            lines.append("Taken down: " + ", ".join(down) + ".")
+        quiet = [self.n.names.get(c, c) for c in self.s["quiet_alerted"]]
+        if quiet:
+            lines.append("Gone quiet: " + ", ".join(quiet) + ".")
+        headers = {"Title": "Your cameras this week", "Tags": "bar_chart", "Priority": "low"}
+        if self.n.viewer:
+            headers["Click"] = self.n.viewer + "#summary"
+        if self.n.topic:
+            self.n._post(" ".join(lines), headers)
+        self.s["digest_week"] = week
+        self.save()
+
+
+def snapshot_for(cfg, rec):
+    """A picture for a person alert: the place-check frame if it's fresh, else grab one."""
+    frame = os.path.join(cfg["work_dir"], "places", f"probe_{slug(rec.name)}.jpg")
+    if os.path.exists(frame) and time.time() - os.path.getmtime(frame) < 30:
+        return frame
+    snap = os.path.join(cfg["work_dir"], f"snap_{slug(rec.name)}.jpg")
+    time.sleep(2)
+    return snap if grab_frame(cfg, rec.go2rtc.rtsp_url(rec.device_id), snap) else None
 
 
 def make_evidence_copy(cfg, drive, job):
@@ -2009,6 +2221,10 @@ def main():
             sys.exit("Set ntfy_topic in config.json first.")
         n._send(next(iter(cfg["cameras"].values()), "Camera"),
                 "Test alert from your camera recorder")
+    elif cmd == "test-snapshot":
+        n = Notifier(cfg)
+        img = sys.argv[2] if len(sys.argv) > 2 else None
+        n._send(list(cfg["cameras"].values())[0], "Test person alert with a snapshot", True, img)
     elif cmd == "places-test":
         # how well do the taught pictures recognise recent clips?
         _, drive = build(cfg)
