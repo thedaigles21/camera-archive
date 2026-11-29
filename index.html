@@ -1532,7 +1532,7 @@ async function renderSettings(){
     ${owner && S.state.ntfy ? `<a class="set" href="ntfy://ntfy.sh/${encodeURIComponent(S.state.ntfy)}" style="color:inherit;text-decoration:none">${ic("bell")}<div class="tx"><b>Subscribe on this phone</b>
       <span>Install the ntfy app, then tap here, or add the channel <code>${esc(S.state.ntfy)}</code> by hand. Keep this name private: anyone who has it can see your alerts.</span></div></a>
     <div class="set">${ic("hist")}<div class="tx"><b>What you'll get</b><span>People (with a snapshot), a camera moving or being taken down, a camera gone quiet for 36 hours,
-      24/7 recording failing, Google Drive nearly full, the recorder going down, and a summary every Sunday evening.</span></div></div>` :
+      24/7 recording failing, Google Drive nearly full, and a summary every Sunday evening.</span></div></div>` :
     `<div class="set">${ic("bell")}<div class="tx"><b>Phone alerts</b><span>${owner ? "Shown here once the recorder has checked in." : "Ask the owner to add you."}</span></div></div>`}</div>
   ${owner ? `<div class="set-group"><h4>Guests</h4>
     <div id="guestList"><div class="set"><div class="tx"><span>Loading…</span></div></div></div>

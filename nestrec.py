@@ -1933,14 +1933,17 @@ class Health:
 
     def startup(self):
         prev = self.s.get("last_beat", 0)
-        if prev and self.n.deadman_fired_since(prev):
+        if prev and self.cfg.get("ntfy_deadman") and self.n.deadman_fired_since(prev):
             down = (time.time() - prev) / 60
             self.n.info(f"The camera recorder is back up after about {down:.0f} minutes.",
                         "Recorder back up", "white_check_mark")
         self.beat()
 
     def beat(self):
-        self.n.deadman(int(self.cfg.get("down_alert_minutes", 45)))
+        # ntfy.sh delivers scheduled messages even after they're replaced or cancelled
+        # (tested 2026-11-28), so the dead-man switch is off unless a watchdog is added.
+        if self.cfg.get("ntfy_deadman"):
+            self.n.deadman(int(self.cfg.get("down_alert_minutes", 45)))
         self.s["last_beat"] = time.time()
         self.last_beat = time.time()
         self.save()
