@@ -2009,7 +2009,7 @@ class Go2rtcUpdater:
                                     "stream=width,height", "-of", "csv=p=0", out], capture_output=True, text=True)
             size = os.path.getsize(out) if os.path.exists(out) else 0
             dims = probe.stdout.strip()
-            if size > 300_000 and dims and not dims.startswith("0"):
+            if size > 50_000 and dims and not dims.startswith("0"):
                 return True, ""
             return False, f"{size // 1000} kB, size {dims or 'unknown'}"
         except subprocess.TimeoutExpired:
