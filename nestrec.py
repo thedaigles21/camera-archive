@@ -2360,6 +2360,36 @@ def main():
             sys.exit("Set ntfy_topic in config.json first.")
         n._send(next(iter(cfg["cameras"].values()), "Camera"),
                 "Test alert from your camera recorder")
+    elif cmd == "check-clips":
+        # inspect recent clips/24-7 files on Drive: track lengths, gaps, file layout
+        _, drive = build(cfg)
+        n = int(sys.argv[2]) if len(sys.argv) > 2 else 12
+        kind = sys.argv[3] if len(sys.argv) > 3 else "clip"
+        files = drive._q(f"appProperties has {{ key='nestrec' and value='{kind}' }} and trashed = false",
+                         "files(id,name,size,appProperties,createdTime)")
+        files = sorted(files, key=lambda f: f.get("createdTime", ""))[-n:]
+        tmp = os.path.join(cfg["work_dir"], "check.mp4")
+        for f in files:
+            p = f.get("appProperties") or {}
+            drive.download(f["id"], tmp)
+            with open(tmp, "rb") as fh:
+                head = fh.read(64 * 1024)
+            layout = "moov-first" if head.find(b"moov") != -1 and (head.find(b"mdat") == -1 or head.find(b"moov") < head.find(b"mdat")) else "moov-LAST"
+            st = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,duration,nb_frames,start_time",
+                                 "-show_entries", "format=duration", "-of", "json", tmp], capture_output=True, text=True)
+            j = json.loads(st.stdout or "{}")
+            streams = "; ".join(f"{x.get('codec_type')}:{x.get('codec_name')} {float(x.get('duration') or 0):.0f}s "
+                                f"start {float(x.get('start_time') or 0):.1f} frames {x.get('nb_frames')}" for x in j.get("streams", []))
+            pk = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+                                 "-of", "csv=p=0", tmp], capture_output=True, text=True).stdout.split()
+            ts = [float(x) for x in pk if x not in ("", "N/A")]
+            gaps = [(round(b2 - a2, 1), round(a2, 1)) for a2, b2 in zip(ts, ts[1:]) if b2 - a2 > 1.5]
+            back = sum(1 for a2, b2 in zip(ts, ts[1:]) if b2 < a2)
+            print(f"{p.get('start','')[5:16]} {p.get('camera','')[:14]:14} {p.get('trigger', kind):7} "
+                  f"{int(f.get('size', 0)) // 1000000:3}MB fmt {float(j.get('format', {}).get('duration') or 0):5.0f}s "
+                  f"{layout} | {streams} | video gaps {gaps[:3]} backwards {back}")
+        if os.path.exists(tmp):
+            os.remove(tmp)
     elif cmd == "test-snapshot":
         n = Notifier(cfg)
         img = sys.argv[2] if len(sys.argv) > 2 else None
