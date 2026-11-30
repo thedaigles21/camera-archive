@@ -1489,7 +1489,16 @@ class Drive:
             return fid
 
     def root(self):
-        return self.folder(self.cfg["drive_root_folder_name"], None, {"nestrec": "root"})
+        # find our folder by its tag, so it still works after being moved (e.g. into "Shared")
+        if getattr(self, "_root", None):
+            return self._root
+        found = self._q("appProperties has { key='nestrec' and value='root' } and trashed = false and "
+                        "mimeType = 'application/vnd.google-apps.folder'", "files(id,createdTime)")
+        if found:
+            self._root = sorted(found, key=lambda f: f.get("createdTime", ""))[0]["id"]
+        else:
+            self._root = self.folder(self.cfg["drive_root_folder_name"], None, {"nestrec": "root"})
+        return self._root
 
     def upload(self, path, name, parent, mime, props):
         meta = {"name": name, "parents": [parent], "appProperties": props}
@@ -2404,6 +2413,22 @@ def main():
                   f"{layout} | {streams} | video gaps {gaps[:3]} backwards {back}")
         if os.path.exists(tmp):
             os.remove(tmp)
+    elif cmd == "wipe-footage":
+        # move every recording made before now to the Drive trash (keeps settings and taught places)
+        _, drive = build(cfg)
+        before = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        total = 0
+        for kind in ("clip", "thumb", "segment", "segthumb", "timelapse", "export", "kept", "day"):
+            files = drive._q(f"appProperties has {{ key='nestrec' and value='{kind}' }} and "
+                             f"createdTime < '{before}' and trashed = false", "files(id)")
+            for f in files:
+                try:
+                    http("PATCH", f"{DRIVE_API}/files/{f['id']}?fields=id", drive.auth.token(), {"trashed": True})
+                    total += 1
+                except Exception as e:
+                    print("  could not trash", f["id"], e)
+            print(f"{kind}: {len(files)}", flush=True)
+        print("trashed", total)
     elif cmd == "repair-clips":
         # rebuild clips whose video clock is broken (plays ~1 s, or claims hours)
         _, drive = build(cfg)
