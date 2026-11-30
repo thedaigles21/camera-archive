@@ -1785,7 +1785,7 @@ document.addEventListener("keydown", e => {
 /* ===================================================================== THEME / INSTALL */
 function applyTheme(){ const t = store.get("theme", "auto"); if (t === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.dataset.theme = t; }
 applyTheme();
-if ("serviceWorker" in navigator && location.protocol === "https:"){
+if ("serviceWorker" in navigator && window.isSecureContext){
   navigator.serviceWorker.register("sw.js").catch(() => {});
   navigator.serviceWorker.addEventListener("controllerchange", tellServiceWorker);
   navigator.serviceWorker.addEventListener("message", e => { if (e.data && e.data.type === "need-token") tellServiceWorker(); });

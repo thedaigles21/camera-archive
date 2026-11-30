@@ -3,7 +3,7 @@
 //  2. streams recordings: <video src="media/FILE_ID"> is fetched from Google Drive with
 //     your sign-in added and seeking (Range) passed through, so clips start playing
 //     right away instead of downloading in full first.
-const CACHE = "camera-archive-v9";
+const CACHE = "camera-archive-v10";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 let token = null, tokenExp = 0;
 
@@ -19,17 +19,42 @@ async function askForToken(){
   cs.forEach(c => c.postMessage({type:"need-token"}));
   for (let i = 0; i < 20 && !token; i++) await new Promise(r => setTimeout(r, 100));
 }
+// Browsers hide Drive's Content-Range header from us (it isn't exposed to other sites), and a
+// video player rejects a partial reply without it. So we look up each file's size once and
+// label every piece ourselves. Pieces are capped at 4 MB so the first frame shows quickly.
+const sizes = new Map();
+const CHUNK = 4 * 1024 * 1024;
+async function sizeOf(id){
+  if (sizes.has(id)) return sizes.get(id);
+  const r = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(id) + "?fields=size",
+    {headers:{Authorization:"Bearer " + token}});
+  if (!r.ok) return 0;
+  const n = +((await r.json()).size || 0);
+  if (n) sizes.set(id, n);
+  return n;
+}
 async function streamMedia(req, id){
   if (!token || Date.now() > tokenExp) await askForToken();
   if (!token) return new Response("sign-in needed", {status:401});
-  const h = {Authorization: "Bearer " + token};
-  const range = req.headers.get("range"); if (range) h.Range = range;
-  const r = await fetch("https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(id) + "?alt=media", {headers:h});
-  const out = new Headers();
-  for (const k of ["content-type","content-length","content-range","accept-ranges"]) { const v = r.headers.get(k); if (v) out.set(k, v); }
-  if (!out.has("content-type")) out.set("content-type", "video/mp4");
-  if (!out.has("accept-ranges")) out.set("accept-ranges", "bytes");
-  return new Response(r.body, {status:r.status, statusText:r.statusText, headers:out});
+  const total = await sizeOf(id);
+  const url = "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(id) + "?alt=media";
+  const auth = {Authorization:"Bearer " + token};
+  if (!total){                                   // size unknown: plain download (still streams)
+    const r = await fetch(url, {headers:auth});
+    return new Response(r.body, {status:r.status, headers:{"content-type":"video/mp4"}});
+  }
+  const m = /bytes=(\d*)-(\d*)/.exec(req.headers.get("range") || "bytes=0-");
+  let start = m && m[1] !== "" ? +m[1] : 0;
+  let end = m && m[2] !== "" ? +m[2] : total - 1;
+  if (m && m[1] === "" && m[2] !== ""){ start = Math.max(0, total - +m[2]); end = total - 1; }   // "last N bytes"
+  if (start >= total) return new Response("", {status:416, headers:{"content-range":`bytes */${total}`}});
+  end = Math.min(end, total - 1, start + CHUNK - 1);
+  const r = await fetch(url, {headers:{...auth, Range:`bytes=${start}-${end}`}});
+  if (r.status === 401 || r.status === 403){ token = null; return new Response("sign-in needed", {status:401}); }
+  if (!r.ok) return new Response("drive error", {status:r.status});
+  return new Response(r.body, {status:206, headers:{
+    "content-type":"video/mp4", "accept-ranges":"bytes",
+    "content-range":`bytes ${start}-${end}/${total}`, "content-length":String(end - start + 1)}});
 }
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
