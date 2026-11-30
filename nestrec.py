@@ -2409,12 +2409,13 @@ def main():
         _, drive = build(cfg)
         days = float(sys.argv[2]) if len(sys.argv) > 2 else 8
         dry = "dry" in sys.argv[3:]
+        kinds = [k for k in ("clip", "segment") if k in sys.argv[3:]] or ["clip"]
         since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
         wd = os.path.join(cfg["work_dir"], "repair")
         os.makedirs(wd, exist_ok=True)
         src, raw, out = (os.path.join(wd, x) for x in ("in.mp4", "v.h264", "out.mp4"))
         fixed = bad = 0
-        for kind in ("clip", "segment"):
+        for kind in kinds:
             files = drive._q(f"appProperties has {{ key='nestrec' and value='{kind}' }} and "
                              f"createdTime > '{since}' and trashed = false",
                              "files(id,name,size,appProperties,createdTime)")
