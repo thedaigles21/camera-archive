@@ -464,6 +464,9 @@ class CameraRecorder:
         cmd = [
             self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y",
             "-rtsp_transport", "tcp", "-timeout", "15000000",
+            # stamp frames with arrival time: the camera's own clock jumps when
+            # the Nest stream is renewed every ~5 min, which broke playback
+            "-use_wallclock_as_timestamps", "1",
             "-i", self.go2rtc.rtsp_url(self.device_id),
             "-map", "0:v:0", "-map", "0:a:0?",
             "-c:v", "copy",                       # no re-encode: light on CPU
@@ -625,6 +628,7 @@ class ContinuousRecorder:
             return
         cmd = [self.cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y",
                "-rtsp_transport", "tcp", "-timeout", "15000000",
+               "-use_wallclock_as_timestamps", "1",   # see Recorder: survive stream renewals
                "-i", self.rec.go2rtc.rtsp_url(self.rec.device_id),
                "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "48k",
                "-f", "segment", "-segment_time", "60", "-segment_atclocktime", "1",
@@ -1529,6 +1533,16 @@ class Drive:
             body["description"] = description
         http("PATCH", f"{DRIVE_API}/files/{file_id}?fields=id", self.auth.token(), body)
 
+    def replace_content(self, file_id, path, mime="video/mp4"):
+        """Swap a file's bytes in place (same id, same links)."""
+        size = os.path.getsize(path)
+        r, _ = http("PATCH", f"{DRIVE_UPLOAD}/files/{file_id}?uploadType=resumable&fields=id",
+                    self.auth.token(), {}, raw=True,
+                    headers={"X-Upload-Content-Type": mime, "X-Upload-Content-Length": str(size)})
+        with open(path, "rb") as f:
+            http("PUT", r.headers["Location"], self.auth.token(), f, timeout=900,
+                 headers={"Content-Type": mime, "Content-Length": str(size)})
+
     def download(self, file_id, path):
         req = urllib.request.Request(f"{DRIVE_API}/files/{file_id}?alt=media",
                                      headers={"Authorization": "Bearer " + self.auth.token()})
@@ -2390,6 +2404,73 @@ def main():
                   f"{layout} | {streams} | video gaps {gaps[:3]} backwards {back}")
         if os.path.exists(tmp):
             os.remove(tmp)
+    elif cmd == "repair-clips":
+        # rebuild clips whose video clock is broken (plays ~1 s, or claims hours)
+        _, drive = build(cfg)
+        days = float(sys.argv[2]) if len(sys.argv) > 2 else 8
+        dry = "dry" in sys.argv[3:]
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+        wd = os.path.join(cfg["work_dir"], "repair")
+        os.makedirs(wd, exist_ok=True)
+        src, raw, out = (os.path.join(wd, x) for x in ("in.mp4", "v.h264", "out.mp4"))
+        fixed = bad = 0
+        for kind in ("clip", "segment"):
+            files = drive._q(f"appProperties has {{ key='nestrec' and value='{kind}' }} and "
+                             f"createdTime > '{since}' and trashed = false",
+                             "files(id,name,size,appProperties,createdTime)")
+            for f in sorted(files, key=lambda f: f.get("createdTime", "")):
+                p = f.get("appProperties") or {}
+                try:
+                    want = (dt.datetime.fromisoformat(p["end"]) - dt.datetime.fromisoformat(p["start"])).total_seconds()
+                except Exception:
+                    continue
+                if want < 5:
+                    continue
+                try:
+                    drive.download(f["id"], src)
+                except Exception as e:
+                    print("  download failed", f["name"], e); continue
+                j = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                                               "stream=codec_type,duration,nb_frames", "-of", "json", src],
+                                              capture_output=True, text=True).stdout or "{}")
+                st = {x.get("codec_type"): x for x in j.get("streams", [])}
+                v = st.get("video")
+                if not v:
+                    continue
+                vd, nf = float(v.get("duration") or 0), int(v.get("nb_frames") or 0)
+                if 0.6 * want <= vd <= 1.6 * want + 30 or nf < 10:
+                    continue
+                bad += 1
+                fps = max(1.0, min(60.0, nf / want))
+                a = st.get("audio")
+                ad = float(a.get("duration") or 0) if a else 0
+                keep_audio = a and 0.85 * want <= ad <= 1.15 * want + 10
+                print(f"{p.get('camera','')[:16]:16} {p.get('start','')[5:16]} {kind:7} plays {vd:.0f}s of {want:.0f}s "
+                      f"-> rebuilding at {fps:.1f} fps{' with sound' if keep_audio else ''}", flush=True)
+                if dry:
+                    continue
+                r1 = subprocess.run([cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y", "-i", src,
+                                     "-map", "0:v:0", "-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "h264", raw],
+                                    capture_output=True)
+                cmd = [cfg["ffmpeg_path"], "-hide_banner", "-loglevel", "error", "-y",
+                       "-fflags", "+genpts", "-r", f"{fps:.3f}", "-f", "h264", "-i", raw]
+                if keep_audio:
+                    cmd += ["-i", src, "-map", "0:v:0", "-map", "1:a:0"]
+                cmd += ["-c", "copy", "-movflags", "+faststart", out]
+                r2 = subprocess.run(cmd, capture_output=True)
+                ok = r1.returncode == 0 and r2.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 50_000
+                nd = float(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                           "stream=duration", "-of", "csv=p=0", out], capture_output=True,
+                                          text=True).stdout.strip() or 0) if ok else 0
+                if not ok or abs(nd - want) > 0.25 * want + 5:
+                    print("   could not rebuild", (r2.stderr or r1.stderr or b"")[-200:], nd); continue
+                drive.replace_content(f["id"], out)
+                fixed += 1
+                print(f"   fixed: now {nd:.0f}s", flush=True)
+        for x in (src, raw, out):
+            if os.path.exists(x):
+                os.remove(x)
+        print(f"done: {bad} broken, {fixed} fixed")
     elif cmd == "test-snapshot":
         n = Notifier(cfg)
         img = sys.argv[2] if len(sys.argv) > 2 else None
