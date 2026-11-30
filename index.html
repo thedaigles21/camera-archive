@@ -220,6 +220,10 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border:0;border-radiu
 .stat{background:var(--surface);border:1px solid var(--outline);border-radius:var(--r-m);padding:12px}
 .stat b{display:block;font-size:24px;font-weight:600}
 .stat span{font-size:12px;color:var(--on2)}
+button.stat,button.hbar{width:100%;text-align:left;font:inherit;color:inherit;cursor:pointer}
+button.stat:hover,button.hbar:hover{background:var(--s2)}
+.heat i[data-heat]{cursor:pointer}
+.heat i[data-heat]:hover{outline:2px solid var(--primary)}
 .hbar{display:grid;grid-template-columns:minmax(0,9em) 1fr auto;gap:10px;align-items:center;margin:8px 0;font-size:14px}
 .hbar .b{height:10px;border-radius:5px;background:var(--s2);overflow:hidden}
 .hbar .b div{height:100%;background:var(--primary);border-radius:5px}
@@ -1081,9 +1085,10 @@ function renderHistory(){
       <button class="fchip${f.time ? " on" : ""}" id="fTime">${ic("clock")}${esc(timeLbl)}</button>
       ${["all","person","motion",...tags,"kept"].map(t => `<button class="fchip${f.type === t ? " on" : ""}" data-type="${esc(t)}">${t === "kept" ? "★ Kept" : t === "all" ? "All events" : esc(t[0].toUpperCase() + t.slice(1))}</button>`).join("")}
     </div>
-    <div id="histList">${list.length ? groupByDay(list) : `<div class="empty">No events match these filters.</div>`}</div>`;
+    <div id="histList">${list.length ? groupByDay(list) : `<div class="empty">No events match these filters.${S.clips.length ? `<br><button class="pill tonal" id="fClear" style="margin-top:12px">Show all ${S.clips.length} events</button>` : ""}</div>`}</div>`;
   $("sumCard").onclick = () => go("summary");
   $("fPlace").onclick = pickPlaces; $("fDay").onclick = pickDay; $("fTime").onclick = pickTime;
+  if ($("fClear")) $("fClear").onclick = () => historyWith({});
   v.querySelectorAll("[data-type]").forEach(b => b.onclick = () => { S.f.type = b.dataset.type; saveFilters(); renderHistory(); });
   bindEvRows(v); observeThumbs(v);
   if (S.cur && S.view === "history"){ mountPlayer($("histSlot"), $("histInfo")); $("histSlot").classList.remove("hidden");
@@ -1150,12 +1155,20 @@ function pickTime(){
 }
 
 /* ===================================================================== SUMMARY */
+function historyWith(f){
+  S.f = {places:null, type:"all", day:"all", time:null, ...f}; saveFilters();
+  S.sumBack = true; go("history");
+}
+function playFromSummary(c){
+  closeSheet(); historyWith({day:c.day});
+  $("histSlot").classList.remove("hidden"); mountPlayer($("histSlot"), $("histInfo")); play(c);
+}
 function renderSummary(){
   const v = $("v-summary"), days = S.sumDays || 7, since = Date.now() - days * 864e5;
   const list = S.clips.filter(c => c.start >= since);
   const ppl = list.filter(c => c.trigger === "person").length;
-  const byCam = (hasPlaces() ? S.places.map(p => [p.name, list.filter(x => x.place === p.id).length])
-    : S.cams.map(c => [disp(c.name), list.filter(x => x.cam === c.name).length])).sort((a, b) => b[1] - a[1]);
+  const byCam = (hasPlaces() ? S.places.map(p => [p.name, list.filter(x => x.place === p.id).length, p.id])
+    : S.cams.map(c => [disp(c.name), list.filter(x => x.cam === c.name).length, c.name])).sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...byCam.map(x => x[1]));
   const heat = Array.from({length:7}, () => Array(24).fill(0)); list.forEach(c => heat[c.start.getDay()][c.start.getHours()]++);
   const hmax = Math.max(1, ...heat.flat());
@@ -1166,20 +1179,35 @@ function renderSummary(){
   v.innerHTML = `<div class="filters" style="margin-top:4px">
       <button class="fchip${days === 7 ? " on" : ""}" data-d="7">Last 7 days</button>
       <button class="fchip${days === 30 ? " on" : ""}" data-d="30">Last 30 days</button></div>
-    <div class="stats"><div class="stat"><b>${list.length}</b><span>events</span></div>
-      <div class="stat"><b>${ppl}</b><span>with people</span></div>
-      <div class="stat"><b>${list.length ? hourName(bh) : "–"}</b><span>busiest hour</span></div></div>
+    <div class="stats"><button class="stat" data-go="all"><b>${list.length}</b><span>events ›</span></button>
+      <button class="stat" data-go="person"><b>${ppl}</b><span>with people ›</span></button>
+      <button class="stat" data-go="hour"><b>${list.length ? hourName(bh) : "–"}</b><span>busiest hour ›</span></button></div>
     <div class="card"><div style="font-weight:600;margin-bottom:4px">By ${hasPlaces() ? "place" : "camera"}</div>
-      ${byCam.map(([n, k]) => `<div class="hbar"><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(n)}</span><span class="b"><div style="width:${k/max*100}%"></div></span><span class="n">${k}</span></div>`).join("")}
-      ${Object.keys(tags).length ? `<div style="font-weight:600;margin:14px 0 4px">Also spotted</div>` + Object.entries(tags).map(([t, k]) => `<div class="hbar"><span>${esc(t)}</span><span class="b"><div style="width:${k/list.length*100}%"></div></span><span class="n">${k}</span></div>`).join("") : ""}
+      ${byCam.map(([n, k, key]) => `<button class="hbar" data-bykey="${esc(key)}"><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(n)}</span><span class="b"><div style="width:${k/max*100}%"></div></span><span class="n">${k} ›</span></button>`).join("")}
+      ${Object.keys(tags).length ? `<div style="font-weight:600;margin:14px 0 4px">Also spotted</div>` + Object.entries(tags).map(([t, k]) => `<button class="hbar" data-tag="${esc(t)}"><span>${esc(t)}</span><span class="b"><div style="width:${k/list.length*100}%"></div></span><span class="n">${k} ›</span></button>`).join("") : ""}
     </div>
     <div class="card" style="margin-top:12px"><div style="font-weight:600">When things happen</div>
-      <div style="font-size:13px;color:var(--on2)">Darker squares mean more events.</div>
+      <div style="font-size:13px;color:var(--on2)">Darker squares mean more events. Tap a square to see them.</div>
       <div class="heat" role="img" aria-label="Events by day of week and hour">
         <span></span>${[...Array(24).keys()].map(h => `<span style="text-align:center">${h % 6 === 0 ? (h === 0 ? "12a" : h === 12 ? "12p" : h < 12 ? h + "a" : (h - 12) + "p") : ""}</span>`).join("")}
-        ${heat.map((row, d) => `<span class="hl">${"Sun Mon Tue Wed Thu Fri Sat".split(" ")[d]}</span>` + row.map((k, h) => `<i title="${k} events" style="${k ? `background:color-mix(in srgb, var(--primary) ${Math.round(15 + 85 * k / hmax)}%, var(--s2))` : ""}"></i>`).join("")).join("")}
+        ${heat.map((row, d) => `<span class="hl">${"Sun Mon Tue Wed Thu Fri Sat".split(" ")[d]}</span>` + row.map((k, h) => `<i title="${k} events" ${k ? `data-heat="${d},${h}" role="button" tabindex="0"` : ""} style="${k ? `background:color-mix(in srgb, var(--primary) ${Math.round(15 + 85 * k / hmax)}%, var(--s2))` : ""}"></i>`).join("")).join("")}
       </div></div>`;
   v.querySelectorAll("[data-d]").forEach(b => b.onclick = () => { S.sumDays = +b.dataset.d; renderSummary(); });
+  v.querySelectorAll("[data-go]").forEach(b => b.onclick = () => {
+    const g = b.dataset.go;
+    historyWith(g === "person" ? {type:"person"} : g === "hour" && list.length ? {time:[bh, (bh + 1) % 24]} : {}); });
+  v.querySelectorAll("[data-bykey]").forEach(b => b.onclick = () => historyWith({places:[b.dataset.bykey]}));
+  v.querySelectorAll("[data-tag]").forEach(b => b.onclick = () => historyWith({type:b.dataset.tag}));
+  v.querySelectorAll("[data-heat]").forEach(cell => cell.onclick = () => {
+    const [d, h] = cell.dataset.heat.split(",").map(Number);
+    const hits = list.filter(c => c.start.getDay() === d && c.start.getHours() === h).reverse();
+    if (hits.length === 1) return playFromSummary(hits[0]);
+    const when = "Sunday Monday Tuesday Wednesday Thursday Friday Saturday".split(" ")[d] + "s, " + hourName(h) + "–" + hourName((h + 1) % 24);
+    const w = sheet(`<h3>${esc(when)}</h3><p class="s">${hits.length} events in the last ${days} days. Tap one to watch it.</p>
+      <div class="pad">${hits.map(evRow).join("")}</div>`);
+    w.querySelectorAll("[data-clip]").forEach(r => r.onclick = () => playFromSummary(S.clips.find(c => c.id === r.dataset.clip)));
+    observeThumbs(w);
+  });
 }
 
 /* ===================================================================== PLAYER */
@@ -1200,11 +1228,20 @@ function stopPlayback(){
   $("player").classList.add("hidden"); document.body.append($("player"));
   $("camTitleEdit") && $("camTitleEdit").remove();
 }
-function mediaUrl(c){
+// Videos stream through the service worker (it adds the Drive sign-in and passes seeking
+// through), so a 10-minute 24/7 file starts in a second instead of downloading 40-80 MB first.
+async function streamReady(){
+  if (!navigator.serviceWorker) return false;
+  if (navigator.serviceWorker.controller) return true;
+  try{ await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(r, 3000))]); }catch{}
+  for (let i = 0; i < 20 && !navigator.serviceWorker.controller; i++) await new Promise(r => setTimeout(r, 100));
+  if (navigator.serviceWorker.controller){ tellServiceWorker(); return true; }
+  return false;
+}
+async function mediaUrl(c){
   if (DEMO) return "demo.mp4";
-  // streamed through the service worker (adds sign-in + supports seeking) when available
-  if (navigator.serviceWorker && navigator.serviceWorker.controller && !S.noStream) return "media/" + c.id;
-  return null;
+  if (S.noStream && S.noStream.has(c.id)) return null;     // this one file failed to stream twice
+  return (await streamReady()) ? "media/" + c.id + "?t=" + Math.floor(S.tokenExp / 1000) : null;
 }
 async function blobUrl(c, onProgress){
   if (S.blobs.has(c.id)) return S.blobs.get(c.id);
@@ -1223,7 +1260,8 @@ async function play(c, at = 0){
   $("poster").classList.add("hidden");
   document.body.classList.add("watching");
   updateInfo(); markCurrent();
-  let url = mediaUrl(c);
+  let url = await mediaUrl(c);
+  if (S.loading !== c.id) return;
   if (!url){
     pmsg(`<div>Loading…</div><div class="bar"><div id="pbar"></div></div>`);
     try{ url = await blobUrl(c, p => { const b = $("pbar"); if (b) b.style.width = p*100 + "%"; }); }
@@ -1236,9 +1274,12 @@ async function play(c, at = 0){
   video.play().catch(() => {}); showControls();
 }
 video.addEventListener("error", async () => {
-  // stream failed (e.g. service worker not ready): fall back to download-then-play
+  // a stream hiccup: resend the sign-in and retry once; only then download this one file
   if (!S.cur || DEMO || String(video.src).startsWith("blob:")) return;
-  S.noStream = true; const c = S.cur, t = video.currentTime; play(c, t);
+  const c = S.cur, t = video.currentTime;
+  S.retried = S.retried || new Set(); S.noStream = S.noStream || new Set();
+  if (!S.retried.has(c.id)){ S.retried.add(c.id); tellServiceWorker(); setTimeout(() => play(c, t), 400); }
+  else { S.noStream.add(c.id); play(c, t); }
 });
 video.addEventListener("waiting", () => { if (S.cur) pmsg(`<div>Loading…</div>`); });
 video.addEventListener("playing", () => pmsg(""));
@@ -1449,7 +1490,7 @@ function buildGrid(c){
     const v = document.createElement("video"); v.muted = true; v.playsInline = true; cell.prepend(v);
     cell.style.cursor = "pointer"; cell.onclick = () => { exitGrid(); play(o); };
     const f = {v, none, offset:(o.start - c.start) / 1000}; S.followers.push(f);
-    const u = mediaUrl(o); if (u){ v.src = u; syncGrid(); } else blobUrl(o).then(x => { v.src = x; syncGrid(); }).catch(() => none.textContent = "Couldn't load");
+    mediaUrl(o).then(u => { if (u){ v.src = u; syncGrid(); } else blobUrl(o).then(x => { v.src = x; syncGrid(); }).catch(() => none.textContent = "Couldn't load"); });
   }
 }
 function syncGrid(){
@@ -1767,7 +1808,7 @@ async function refresh(){
 function startApp(){
   $("signin").classList.add("hidden");
   if (DEMO) $("demoTag").classList.remove("hidden");
-  const f = store.get("filters", null); if (f) S.f = {...S.f, ...f};
+  const f = store.get("filters", null); if (f) S.f = {...S.f, ...f, day:"all"};   // a picked day doesn't stick to the next visit
   const qs = new URLSearchParams(location.search), h = decodeURIComponent(location.hash.slice(1));
   // app shortcuts and phone alerts open these:
   if (qs.get("type")) S.f.type = qs.get("type");
